@@ -6,6 +6,22 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct ModelAnswer {
     pub answer: String,
     pub needs_review: bool,
+    pub reason: Option<String>,
+}
+
+fn is_uncertain_answer(answer: &str) -> bool {
+    let marker = answer
+        .trim()
+        .trim_end_matches(['。', '.', '!', '！', '?', '？'])
+        .trim()
+        .to_lowercase();
+    matches!(
+        marker.as_str(),
+        "不确定" | "无法确定" | "无法判断" | "无法确认" | "不能确定" | "不能判断"
+            | "证据不足" | "资料不足" | "待复核" | "需要复核" | "待人工核查"
+            | "不知道" | "不清楚" | "unknown" | "uncertain" | "not sure"
+            | "cannot determine" | "unable to determine" | "insufficient evidence"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +262,9 @@ pub(crate) fn validate_and_normalize_answer(
     if trimmed.is_empty() {
         return Err("答案为空".to_string());
     }
+    if is_uncertain_answer(trimmed) {
+        return Err("模型明确表示不确定，需人工核查".to_string());
+    }
 
     match detect_answer_kind(question_type) {
         kind @ (AnswerKind::Single | AnswerKind::Multiple | AnswerKind::Choice) => {
@@ -331,6 +350,13 @@ fn count_answer_objects(value: &Value) -> usize {
 }
 
 pub(crate) fn parse_model_answer(content: &str) -> Result<ModelAnswer, String> {
+    if is_uncertain_answer(content) {
+        return Ok(ModelAnswer {
+            answer: "不确定".to_string(),
+            needs_review: true,
+            reason: Some("模型明确表示不确定，需人工核查".to_string()),
+        });
+    }
     let mut candidate = None;
     let mut answer_object_count = 0usize;
 
@@ -354,9 +380,17 @@ pub(crate) fn parse_model_answer(content: &str) -> Result<ModelAnswer, String> {
             Some(Value::Bool(value)) => *value,
             Some(_) => return Err("模型输出中的 needs_review 必须是布尔值".to_string()),
         };
+        let needs_review = needs_review || is_uncertain_answer(answer);
+        let reason = map.get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_string)
+            .or_else(|| needs_review.then(|| "模型明确表示不确定，需人工核查".to_string()));
         candidate = Some(ModelAnswer {
             answer: answer.to_string(),
             needs_review,
+            reason,
         });
     }
 
@@ -368,7 +402,41 @@ pub(crate) fn parse_model_answer(content: &str) -> Result<ModelAnswer, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_model_answer, validate_and_normalize_answer};
+    use super::{is_uncertain_answer, parse_model_answer, validate_and_normalize_answer};
+
+    #[test]
+    fn uncertainty_markers_require_a_complete_phrase() {
+        for marker in ["不确定", "无法确定", "无法判断", "证据不足", "待复核", " UNKNOWN ", "uncertain."] {
+            assert!(is_uncertain_answer(marker));
+        }
+        for answer in ["不确定性原理", "研究不确定性", "unknown variable", "正确", ""] {
+            assert!(!is_uncertain_answer(answer));
+        }
+    }
+
+    #[test]
+    fn preserves_specific_review_reason_and_detects_uncertain_answers() {
+        let parsed = parse_model_answer(r#"{"answer":"不确定","needs_review":true,"reason":"题干缺少时间范围"}"#)
+            .expect("parse manual review");
+        assert!(parsed.needs_review);
+        assert_eq!(parsed.reason.as_deref(), Some("题干缺少时间范围"));
+
+        let implicit = parse_model_answer(r#"{"answer":"无法判断","needs_review":false}"#)
+            .expect("recognize uncertainty despite a false flag");
+        assert!(implicit.needs_review);
+        assert!(implicit.reason.is_some());
+        assert!(parse_model_answer("unknown").expect("plain marker").needs_review);
+    }
+
+    #[test]
+    fn uncertain_answers_are_not_valid_question_bank_answers() {
+        assert!(validate_and_normalize_answer("不确定", "问题", None, Some("简答题")).is_err());
+        assert_eq!(
+            validate_and_normalize_answer("不确定性原理", "原理名称", None, Some("简答题"))
+                .expect("keep substantive answer"),
+            "不确定性原理"
+        );
+    }
 
     #[test]
     fn parses_braces_inside_answer_string() {

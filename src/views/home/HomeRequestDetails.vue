@@ -119,6 +119,10 @@
 
           <!-- 模型响应部分 -->
           <div v-if="activeTab === 'modelResponse'" class="detail-section">
+            <div v-if="!log.isModelCalling && reviewReason" class="review-result" role="status">
+              <strong>不确定 · 待人工核查</strong>
+              <p>{{ reviewReason }}</p>
+            </div>
             <SearchEvidence :trace="log.searchTrace || readSearchEvidence(log.responseBody)" />
 
             <!-- ===== URL 题目视觉分析视图 ===== -->
@@ -224,6 +228,7 @@
                       <span>响应中</span>
                     </div>
                     <div v-else-if="isModelResponseErrorText(mr.response)" class="card-failed-badge">✗ 失败</div>
+                    <div v-else-if="getModelReviewReason(mr.response)" class="card-review-badge">? 不确定</div>
                     <div v-else class="card-done-badge">✓ 完成</div>
                   </div>
                   <div class="model-response-card-body">
@@ -279,6 +284,7 @@
                     <span>响应中</span>
                   </div>
                   <div v-else-if="isModelResponseErrorText(log.modelResponse)" class="card-failed-badge">✗ 失败</div>
+                  <div v-else-if="getModelReviewReason(log.modelResponse)" class="card-review-badge">? 不确定</div>
                   <div v-else class="card-done-badge">✓ 完成</div>
                 </div>
                 <div class="model-response-card-body">
@@ -318,7 +324,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AIOutputRender from '../../components/agent/AIOutputRender.vue'
 import SearchEvidence from '../../components/SearchEvidence.vue'
 import { readSearchEvidence } from '../../services/questionServer/runtime'
@@ -328,6 +334,7 @@ import {
   formatJSON,
   formatTime,
   getStatusClass,
+  getModelReviewReason,
   isModelResponseErrorText,
 } from './requestLogDisplay'
 import type { RequestLog } from './types'
@@ -336,6 +343,15 @@ const props = defineProps<{
   log: RequestLog
   slideIn: boolean
 }>()
+
+const reviewReason = computed(() => {
+  const reason = getModelReviewReason(props.log.modelResponse)
+  if (reason) return reason
+  try {
+    const message = JSON.parse(props.log.responseBody || '{}').message
+    return props.log.status === 422 && typeof message === 'string' ? message.replace(/^答案待复核[:：]\s*/, '') : ''
+  } catch { return '' }
+})
 
 defineEmits<{
   close: []
@@ -1001,6 +1017,26 @@ body.resizing {
   flex-shrink: 0;
   white-space: nowrap;
 }
+
+.card-review-badge {
+  color: var(--model-response-card-summary-tag-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.review-result {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid #c58a344d;
+  border-radius: 12px;
+  background: #c58a3410;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.review-result strong { color: var(--model-response-card-summary-tag-text); }
+.review-result p { margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
 
 .model-response-card.is-failed {
   box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.28);

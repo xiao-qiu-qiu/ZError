@@ -269,8 +269,8 @@ fn build_model_query_prompt(
 
     q.push_str("1. 先在内部完成审题与推理（可简要），再给出最终答案。\n");
     q.push_str("2. 最后一行输出**唯一**一个 JSON 对象，不要用 markdown 代码块包裹，JSON 前后不要附加说明。\n");
-    q.push_str("3. JSON 格式严格为：{\"answer\": \"最终答案\"}；仅当确实无法确定时可增加 \"needs_review\": true。\n");
-    q.push_str("4. answer 只写答案正文本身：选择题必须与【选项】中去掉「A.」「B.」后的文字完全一致；判断题只写「正确」或「错误」；填空题只写填空内容。\n");
+    q.push_str("3. 有充分把握时 JSON 格式为：{\"answer\": \"最终答案\"}；不确定时输出 {\"answer\":\"不确定\",\"needs_review\":true,\"reason\":\"具体疑点及需要人工核查的内容\"}。\n");
+    q.push_str("4. 有充分把握时，answer 只写答案正文本身：选择题必须与【选项】中去掉「A.」「B.」后的文字完全一致；判断题只写「正确」或「错误」；填空题只写填空内容。\n");
     q.push_str("5. 严禁把选项字母写进 answer：不要写 A/B/C/D，不要写「B. 4」「D. meeting」，应直接写「4」「meeting」。不要把分析过程写进 answer。\n\n");
 
     if let Some(raw_type) = query_type.map(str::trim).filter(|value| !value.is_empty()) {
@@ -290,7 +290,7 @@ fn build_model_query_prompt(
         q.push_str(&format!("【选项】\n{}\n", options));
     }
 
-    q.push_str("\n请作答，并在最后输出答案 JSON：");
+    q.push_str("\n请按题干原文作答，不要自行补充限定条件。上述题型格式要求适用于有充分把握的答案；证据不足或题意有歧义时，允许回答不确定并说明具体原因，留给人工核查，不必强行选择。最后输出答案 JSON：");
 
     q
 }
@@ -558,7 +558,7 @@ async fn wait_and_store_ai_answer(
             };
             if parsed_answer.needs_review {
                 println!("⚠️ 模型将答案标记为 needs_review");
-                return answer_review_error("模型标记该答案需要复核");
+                return answer_review_error(parsed_answer.reason.as_deref().unwrap_or("不确定，需人工核查"));
             }
 
             let restored_answer = match restore_ocs_image_answer(request, &parsed_answer.answer) {

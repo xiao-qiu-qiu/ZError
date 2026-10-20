@@ -28,7 +28,7 @@
       <div class="setting-info">
         <h3 class="setting-title">搜索供应商</h3>
         <p v-if="searchSettings.provider === 'native'" class="setting-description">使用当前模型的 Responses 接口执行原生搜索，需供应商支持；联网是否成功以实际搜索事件和来源为准。</p>
-        <p v-else class="setting-description">模型可自行搜索并读取资料。公开搜索无需密钥；通用 API 和自建服务使用下方配置。</p>
+        <p v-else class="setting-description">GPT、Grok 优先使用模型原生搜索，失败后使用下方服务。公开搜索无需密钥。</p>
       </div>
       <div class="setting-control setting-control-wide">
         <select
@@ -45,10 +45,11 @@
       </div>
     </div>
 
-    <div v-if="searchSettings.provider === 'tavily'" class="setting-item">
+    <div v-if="searchSettings.provider === 'tavily' || searchSettings.provider === 'searxng'" class="setting-item">
       <div class="setting-info">
-        <h3 class="setting-title">访问密钥</h3>
-        <p class="setting-description">Tavily API 密钥仅保存在本地设置中。</p>
+        <h3 class="setting-title">{{ searchSettings.provider === 'searxng' ? '访问 Token' : '访问密钥' }}</h3>
+        <p v-if="searchSettings.provider === 'searxng'" class="setting-description">按实例要求填写 Token，无鉴权实例可留空。</p>
+        <p v-else class="setting-description">Tavily API 密钥仅保存在本地设置中。</p>
       </div>
       <div class="setting-control setting-control-wide">
         <input
@@ -56,8 +57,8 @@
           class="form-input"
           :value="searchSettings.apiKey"
           autocomplete="new-password"
-          placeholder="输入 Tavily API 密钥"
-          aria-label="Tavily API 密钥"
+          :placeholder="searchSettings.provider === 'searxng' ? '输入实例访问 Token' : '输入 Tavily API 密钥'"
+          :aria-label="searchSettings.provider === 'searxng' ? 'SearXNG 访问 Token' : 'Tavily API 密钥'"
           @change="updateSearch('apiKey', ($event.target as HTMLInputElement).value)"
         />
       </div>
@@ -66,7 +67,7 @@
     <div v-if="requiresBaseUrl" class="setting-item">
       <div class="setting-info">
         <h3 class="setting-title">服务地址</h3>
-        <p v-if="searchSettings.provider === 'searxng'" class="setting-description">SearXNG 服务地址为必填项，请填写实例的 API 地址。</p>
+        <p v-if="searchSettings.provider === 'searxng'" class="setting-description">填写 SearXNG 实例根地址，无需添加 /search 路径。</p>
         <p v-else class="setting-description">Tavily 服务地址可留空，留空时使用默认地址。</p>
       </div>
       <div class="setting-control setting-control-wide">
@@ -93,7 +94,7 @@
           class="number-input"
           :value="searchSettings.maxSearches"
           min="1"
-          max="5"
+          max="10"
           step="1"
           inputmode="numeric"
           aria-label="最多检索次数"
@@ -187,7 +188,7 @@
       </div>
     </div>
 
-    <p class="search-provider-note">Tavily、Bing、SearXNG 搜索失败时，自动使用当前模型同平台的内置搜索兜底，需平台支持 Responses 搜索，可能产生平台搜索费用。Bing 会先直连重试一次。取消或整题超时后停止搜索。</p>
+    <p class="search-provider-note">GPT、Grok 优先原生搜索，失败后使用所选工具搜索；其他模型先使用所选服务。Bing 失败时会直连重试一次。</p>
   </section>
 </template>
 

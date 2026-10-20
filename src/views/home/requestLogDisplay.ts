@@ -1,5 +1,19 @@
+import { answerObjects, isUncertainAnswer } from '../../utils/answerDecision'
+
 export const isModelResponseErrorText = (text?: string | null) =>
-  !!text && (text.startsWith('错误:') || text.startsWith('错误：'))
+  !!text && /^(?:错误|裁决失败)[:：]/.test(text.trim())
+
+export const getModelReviewReason = (text?: string | null): string => {
+  if (!text) return ''
+  const objects = answerObjects(text)
+  if (objects.length === 1) {
+    const result = objects[0]
+    if (result.needs_review === true || (typeof result.answer === 'string' && isUncertainAnswer(result.answer))) {
+      return typeof result.reason === 'string' && result.reason.trim() ? result.reason.trim() : '模型尚未确定答案，请人工核查'
+    }
+  }
+  return isUncertainAnswer(text) ? '模型尚未确定答案，请人工核查' : ''
+}
 
 export const formatTime = (timestamp: number) => {
   const date = new Date(timestamp)

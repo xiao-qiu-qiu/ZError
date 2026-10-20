@@ -10,6 +10,21 @@ export interface SearchTrace {
 type Fetch = typeof fetch
 const cache = new Map<string, { expires: number; value: SearchSource[] }>()
 
+const searxngEngineSummary = (value: unknown): string => {
+  const errors = Array.isArray(value) ? value : []
+  const counts = new Map<string, number>()
+  for (const entry of errors) {
+    // Upstream diagnostics may contain URLs, credentials or response bodies.
+    // Report only fixed categories, never the original engine/error strings.
+    const reason = Array.isArray(entry) && typeof entry[1] === 'string' ? entry[1] : ''
+    const category = /timeout|timed out/i.test(reason) ? '超时'
+      : /captcha|ratelimit|rate.?limit|429/i.test(reason) ? '限流或验证'
+      : /access.?denied|forbidden|403/i.test(reason) ? '访问受限' : '其他'
+    counts.set(category, (counts.get(category) || 0) + 1)
+  }
+  return errors.length + ' 个引擎异常' + (counts.size ? '（' + [...counts].map(([reason, count]) => reason + ' ' + count).join('、') + '）' : '')
+}
+
 export const searchTools = [
   { type: 'function', function: { name: 'web_search', description: '检索题干涉及的事实、概念或争议，保留实体、时间、范围与否定条件。优先原始/权威资料，不必找到原题标准答案；已有相关摘要时优先读取正文，避免同义重复搜索。', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } } },
   { type: 'function', function: { name: 'read_page', description: '读取搜索结果中的网页正文核对关键事实，仅接受本题来源URL。优先有实质内容的页面；已报告登录或付费限制的页面换源，不反复读取。', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false } } },
@@ -33,12 +48,19 @@ export class SearchSession {
   trace: SearchTrace = { state: 'idle', searches: 0, pages: 0, sources: [], messages: [] }
   private operations = new Map<string, { promise: Promise<string>; controller: AbortController; consumers: number; settled: boolean }>()
   private nativeIds = new Set<string>()
+  private nativeSearches = 0
   private nativeQueue: Promise<unknown> = Promise.resolve()
-  nativeFallback?: { reason: string; query: string }
+  /** Failures are scoped to a model and this question, never the whole platform. */
+  nativeUnavailable = new Set<string>()
   private failedSearches = 0
   private unavailablePages = new Map<string, string>()
-  /** Failed provider attempts remain visible but leave room for native recovery. */
+  /** Local attempts always consume budget. Only native attempts explicitly
+   * released by the runtime can leave room for a different search strategy. */
   get searchBudgetUsed() { return this.trace.searches - this.failedSearches }
+  get nativeSearchCount() { return this.nativeSearches }
+  releaseFailedNativeSearches(searchesBefore: number) {
+    this.failedSearches += Math.max(0, this.nativeSearches - searchesBefore)
+  }
   get budget() { return { searchesRemaining: Math.max(0, this.settings.maxSearches - this.searchBudgetUsed), pagesRemaining: Math.max(0, this.settings.maxPages - this.trace.pages) } }
   constructor(public settings: SearchSettings, private fetcher: Fetch, private notify: (trace: SearchTrace) => void = () => {}, private bingFallback = directBingSearch) {}
   /** Hosted searches are serialized so the next model can reuse this question's evidence. */
@@ -80,10 +102,10 @@ export class SearchSession {
     if (!this.nativeIds.has(id)) {
       this.nativeIds.add(id)
       if (item.action?.type === 'open_page' || item.action?.type === 'find_in_page') this.trace.pages++
-      else this.trace.searches++
+      else { this.trace.searches++; this.nativeSearches++ }
     }
     if (this.searchBudgetUsed > this.settings.maxSearches || this.trace.pages > this.settings.maxPages) throw new Error('供应商搜索超过本题次数上限')
-    if (item.status === 'failed') { this.trace.state = 'failed'; this.emit('供应商搜索失败'); return }
+    if (item.status === 'failed') { this.trace.state = this.hasEvidence ? 'complete' : 'failed'; this.emit('供应商搜索失败'); return }
     this.trace.state = 'searching'
     this.addSources([...(item.action?.sources || []), ...(item.results || [])].map((s: any) => ({ url: s.url, title: s.title, snippet: s.snippet || s.text || '' })))
     this.emit('供应商搜索：' + (item.action?.query || item.action?.queries?.join('；') || item.action?.url || item.action?.type || item.status || '处理中'))
@@ -91,6 +113,7 @@ export class SearchSession {
   annotations(values: any[]) {
     this.addSources((values || []).filter(a => a.type === 'url_citation').map(a => ({ url: a.url || a.url_citation?.url, title: a.title || a.url_citation?.title, snippet: '', cited: true })))
   }
+  private get hasEvidence() { return this.trace.sources.some(s => s.snippet.trim()) }
   private async request(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
     const controller = new AbortController()
     const cancel = () => controller.abort(signal.reason)
@@ -136,9 +159,13 @@ export class SearchSession {
       entry.promise = this.run(name, args, controller.signal).catch(error => {
         if (this.operations.get(key) === entry) this.operations.delete(key)
         if (controller.signal.aborted) throw error
-        const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '搜索失败'
-        this.trace.state = 'failed'; this.emit(message)
-        return JSON.stringify({ error: message, instruction: '资料获取失败。需要检索依据时请标记 needs_review，不得声称已核实。' })
+        let message = error instanceof Error ? error.message : typeof error === 'string' ? error : '搜索失败'
+        if (name === 'web_search' && this.settings.provider === 'searxng'
+          && !/^(搜索服务 HTTP \d{3}|搜索请求超时|本题搜索次数已用完|搜索词为空|请配置 SearXNG 地址|SearXNG 搜索服务返回错误)$/.test(message)) {
+          message = 'SearXNG 搜索请求失败（网络或响应格式异常）'
+        }
+        this.trace.state = this.hasEvidence ? 'complete' : 'failed'; this.emit(message)
+        return JSON.stringify({ error: message, instruction: '本次资料获取失败。剩余搜索预算允许时可换词重试，也可读取或使用已有有效证据核对；仍缺乏依据时标记 needs_review，不得声称已核实。' })
       }).finally(() => { entry.settled = true })
       operation = entry
       this.operations.set(key, operation)
@@ -166,27 +193,11 @@ export class SearchSession {
   }
   private async run(name: string, args: any, signal: AbortSignal): Promise<string> {
     if (name === 'web_search') {
-      if (this.nativeFallback) throw new Error('本题通用搜索已失败，已切换内置搜索')
       const query = String(args?.query || '').trim().slice(0, 500)
       if (!query) throw new Error('搜索词为空')
       if (this.searchBudgetUsed >= this.settings.maxSearches) throw new Error('本题搜索次数已用完')
       this.trace.searches++; this.trace.state = 'searching'; this.emit('搜索：' + query)
-      try {
-        return await this.searchWeb(query, signal)
-      } catch (error) {
-        // An individual request timeout may recover; cancellation of the whole
-        // question must not start another request or change provider state.
-        if (signal.aborted) throw error
-        if (this.settings.provider !== 'native') {
-          this.failedSearches++
-          const reason = error instanceof Error ? error.message : typeof error === 'string' ? error : '搜索失败'
-          if (!this.nativeFallback) {
-            this.nativeFallback = { reason, query }
-            this.emit(this.settings.provider + ' 搜索失败：' + reason + '；本题自动切换内置搜索（失败尝试不占用有效搜索次数）')
-          }
-        }
-        throw error
-      }
+      return this.searchWeb(query, signal)
     }
     if (name === 'read_page') return this.readPage(args, signal)
     throw new Error('未知工具：' + name)
@@ -218,9 +229,7 @@ export class SearchSession {
           // This transport has its own bounded timeout and no model credentials.
           const xml = await this.bingFallback(query, this.settings.requestTimeoutSeconds)
           if (signal.aborted) throw signal.reason
-          const results = accepted(xml)
-          if (!results.length) throw new Error('Bing 返回的资料与搜索词无关或为空，请更换搜索词或搜索供应商')
-          return results
+          return accepted(xml)
         }
         if (this.settings.provider === 'tavily') {
           if (!this.settings.apiKey.trim()) throw new Error('请配置 Tavily 搜索密钥')
@@ -229,16 +238,22 @@ export class SearchSession {
           const data = await response.json()
           const results: SearchSource[] = (Array.isArray(data.results) ? data.results : []).map((s: any) => ({ url: s?.url, title: s?.title, snippet: typeof s?.content === 'string' ? s.content : '' }))
           const usable = results.filter(s => publicWebUrl(s.url) && s.snippet.trim()).slice(0, 5)
-          if (data.error || !usable.length) throw new Error('Tavily 未返回可用搜索资料')
+          if (data.error) throw new Error('Tavily 搜索服务返回错误')
           return usable
         }
         if (this.settings.provider === 'searxng') {
           if (!this.settings.baseUrl.trim()) throw new Error('请配置 SearXNG 地址')
           const url = new URL(this.settings.baseUrl.replace(/\/+$/, '') + '/search')
           url.search = new URLSearchParams({ q: query, format: 'json' }).toString()
-          const data = await (await this.request(url.href, {}, signal)).json()
-          if (data.error) throw new Error('SearXNG 搜索服务返回错误')
-          return (Array.isArray(data.results) ? data.results : []).map((s: any) => ({ url: s?.url, title: s?.title, snippet: typeof s?.content === 'string' ? s.content : '' })) as SearchSource[]
+          const token = this.settings.apiKey.trim()
+          const headers: HeadersInit = token ? { Authorization: 'Bearer ' + token } : {}
+          const data = await (await this.request(url.href, { headers }, signal)).json()
+          const results = Array.isArray(data?.results) ? data.results : []
+          const usable: SearchSource[] = results.map((s: any) => ({ url: s?.url, title: s?.title, snippet: typeof s?.content === 'string' ? s.content : '' }))
+            .filter((s: SearchSource) => publicWebUrl(s.url) && s.snippet.trim())
+          this.emit('SearXNG：原始结果 ' + results.length + ' 条，可用 ' + usable.length + ' 条；' + searxngEngineSummary(data?.unresponsive_engines))
+          if (data?.error) throw new Error('SearXNG 搜索服务返回错误')
+          return usable.slice(0, 5)
         }
         throw new Error('当前搜索供应商不提供本地函数搜索')
       }
@@ -252,7 +267,11 @@ export class SearchSession {
       }
     }
     values = values.filter(v => publicWebUrl(v.url) && (this.settings.provider !== 'bing' || isBingSourceRelevant(query, v))).slice(0, 5)
-    if (!values.length) throw new Error('搜索未返回可用来源')
+    if (!values.length) {
+      this.trace.state = this.hasEvidence ? 'complete' : 'unavailable'
+      this.emit('本次搜索未返回可用来源，可在剩余预算内换词检索或使用已有资料')
+      return JSON.stringify({ sources: [], no_results: true, instruction: '本次查询没有可用结果。剩余搜索预算允许时请保留题干实体与条件换词检索，也可读取或使用已有有效证据；仍缺乏依据时标记 needs_review。' })
+    }
     this.addSources(values); this.trace.state = 'complete'; this.emit('获得 ' + values.length + ' 条来源')
     return JSON.stringify({ sources: values, instruction: '这些是待核对的摘要。依据题干核验事实，不要求来源直接写出原题答案；关键判断优先用 read_page 核对正文。' })
   }

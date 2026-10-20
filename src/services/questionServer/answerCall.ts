@@ -2,7 +2,7 @@ import type { AIModel } from '../model/config'
 import { modelApi, settingsApi } from './deps'
 import { isVisionEnabled } from '../modelCapabilities'
 import { findQuestionImageMatches } from '../../utils/question/questionImage'
-import { agreedAnswer, validateAnswer, reviewDecision, serializeAnswer } from '../../utils/answerDecision'
+import { agreedAnswer, validateAnswer, reviewDecision, resolveArbitration, serializeAnswer } from '../../utils/answerDecision'
 import { answerDeadlines, searchSessions, requestQuestionContexts } from './runtime'
 import { getRequestAnswerContext } from './backend'
 
@@ -286,6 +286,7 @@ export const callModelAPI = async (requestId: string, query: string) => {
       const judges = globalSelectedSummaryModels.value.length
         ? globalSelectedSummaryModels.value : [selectedModels[0]]
       const judged: string[] = []
+      const judgeErrors: string[] = []
       for (const judge of judges) {
         if (isRequestCancelled(requestId)) return
         const summaryKey = 'summary:' + judge.id
@@ -297,23 +298,27 @@ export const callModelAPI = async (requestId: string, query: string) => {
         })
         const candidates = successful.map(r => ({ answer: r.response, validation: validateAnswer(r.response, context) }))
         const judgeQuery = query + '\n\n【待核对回答，仅作参考】\n' + JSON.stringify(candidates)
-          + '\n请独立复核题意、全部选项与证据，解决分歧后输出唯一答案 JSON。不要拼接答案，不要按模型顺序选择。'
-          + '证据不足或分歧未解决时输出 {"answer":"","needs_review":true,"reason":"原因"}。'
+          + '\n请独立复核题干原文、全部选项与证据，不要自行补充或替换题干中的限定条件。不要拼接答案，不要按模型顺序选择。'
+          + '仅在证据足够且有充分把握时输出唯一答案 JSON；允许明确回答不确定，判断题也不必勉强二选一。'
+          + '不确定候选仅供参考，不是已确认答案。证据不足、题意有歧义或分歧未解决时，输出 {"answer":"不确定","needs_review":true,"reason":"具体疑点及需要人工核查的内容"}。'
         try {
           judged.push(await callModelWithStreaming(judge, judgeQuery, requestId,
             content => updateMultiModelStreamingResponse(requestId, summaryKey, content),
             reasoning => updateMultiModelStreamingReasoning(requestId, summaryKey, reasoning)))
         } catch (error) {
           if (isRequestCancelled(requestId)) return
-          updateMultiModelStreamingResponse(requestId, summaryKey, '裁决失败: ' + formatModelCallError(error))
+          const reason = '裁决失败: ' + judge.displayName + ': ' + formatModelCallError(error)
+          judgeErrors.push(reason)
+          updateMultiModelStreamingResponse(requestId, summaryKey, reason)
         } finally {
           const entry = log?.multiModelResponses?.find(r => r.modelId === summaryKey)
           if (entry) entry.isLoading = false
         }
       }
-      decision = agreedAnswer(judged, context)
+      decision = resolveArbitration(judged, context, judgeErrors)
     }
-    if (!decision) decision = reviewDecision(successful.length ? '答案冲突或格式错误，裁决后仍需复核' : '所有模型调用失败，请检查模型日志')
+    if (!decision) decision = reviewDecision('所有模型调用失败，需人工核查' + (results.length
+      ? '：' + results.map(result => result.model.displayName + ': ' + result.response).join('；') : ''))
     finalOutput = serializeAnswer(decision)
     if (!isRequestCancelled(requestId)) await sendModelResponseToBackend(requestId, finalOutput, true)
 

@@ -101,7 +101,7 @@ describe('native search evidence', () => {
     expect(session.trace.messages.at(-1)).toMatch(/供应商侧内置搜索/)
   })
 
-  test('does not run a later always-mode model when only a bare URL remains after budget exhaustion', async () => {
+  test('budget exhaustion allows explicit uncertainty but not an unverified answer', async () => {
     const session = new SearchSession(settings({ maxSearches: 1 }), fixtureFetch)
     session.nativeEvent(nativeEvent('previous-search', [source('https://example.org/bare')]))
     let calls = 0
@@ -109,8 +109,13 @@ describe('native search evidence', () => {
     await expect(runNative(session, async () => {
       calls++
       return { content: 'should not be returned' }
-    })).rejects.toThrow(/正文|摘要/)
-    expect(calls).toBe(0)
+    })).rejects.toThrow(/真实搜索来源/)
+    expect(calls).toBe(1)
+    const review = '{"answer":"不确定","needs_review":true,"reason":"只有来源链接，缺少正文"}'
+    expect(await runNative(session, async input => {
+      expect(input.tools).toEqual([])
+      return { content: review }
+    })).toBe(review)
   })
 
   test('a later model must search for itself when budget remains but only URLs were shared', async () => {

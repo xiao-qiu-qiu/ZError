@@ -55,14 +55,23 @@ export function answerObjects(text: string): Record<string, unknown>[] {
 
 export const reviewDecision = (reason: string): AnswerDecision => ({ answer: '', key: '', needs_review: true, reason })
 
+/** Match a complete uncertainty marker, never a substring of a substantive answer. */
+export function isUncertainAnswer(value: string): boolean {
+  const marker = value.trim().replace(/[。.!！?？]+$/u, '').trim().toLowerCase()
+  return /^(?:不确定|无法确定|无法判断|无法确认|不能确定|不能判断|证据不足|资料不足|待复核|需要复核|待人工核查|不知道|不清楚|unknown|uncertain|not sure|cannot determine|unable to determine|insufficient evidence)$/.test(marker)
+}
+
 export function validateAnswer(content: string, context: AnswerContext): AnswerDecision {
+  if (isUncertainAnswer(content)) return reviewDecision('模型明确表示不确定，需人工核查')
   const objects = answerObjects(content)
   if (objects.length !== 1) return reviewDecision('需要唯一、有效的答案 JSON')
   const obj = objects[0]
-  if (obj.needs_review === true) return reviewDecision(typeof obj.reason === 'string' ? obj.reason : '模型建议复核')
+  const reason = typeof obj.reason === 'string' ? obj.reason.trim() : ''
+  if (obj.needs_review === true) return reviewDecision(reason || '模型建议人工核查')
   if (obj.needs_review !== undefined && typeof obj.needs_review !== 'boolean') return reviewDecision('复核标记格式错误')
   if (typeof obj.answer !== 'string' || !obj.answer.trim()) return reviewDecision('答案为空或格式错误')
   let answer = obj.answer.trim()
+  if (isUncertainAnswer(answer)) return reviewDecision(reason || '模型明确表示不确定，需人工核查')
   const kind = answerKind(context.type)
   let parts = answer.split('###').map(p => p.trim())
   if (parts.some(p => !p)) return reviewDecision('答案含有空项')
@@ -103,8 +112,21 @@ export function agreedAnswer(contents: string[], context: AnswerContext): Answer
   return answers.every(a => a.key === answers[0].key) ? answers[0] : null
 }
 
+/** Keep a judge's review reason and call errors when arbitration cannot settle the answer. */
+export function resolveArbitration(contents: string[], context: AnswerContext, errors: string[] = []): AnswerDecision {
+  const agreed = agreedAnswer(contents, context)
+  if (agreed) return agreed
+  const answers = contents.map(content => validateAnswer(content, context))
+  const reasons = answers.filter(answer => answer.needs_review).map(answer => answer.reason || '裁决建议人工核查')
+  if (new Set(answers.filter(answer => !answer.needs_review).map(answer => answer.key)).size > 1) {
+    reasons.push('裁决答案仍有分歧，需人工核查')
+  }
+  reasons.push(...errors)
+  return reviewDecision([...new Set(reasons)].join('；') || '裁决未返回有效答案，需人工核查')
+}
+
 export function serializeAnswer(decision: AnswerDecision): string {
   return JSON.stringify(decision.needs_review
-    ? { answer: '', needs_review: true, reason: decision.reason }
+    ? { answer: '不确定', needs_review: true, reason: decision.reason?.trim() || '需人工核查' }
     : { answer: decision.answer })
 }

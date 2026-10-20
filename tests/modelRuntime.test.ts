@@ -8,6 +8,33 @@ const signal = () => new AbortController().signal
 const fixtureFetch = (async () => Response.json({ results: [{ url: 'https://example.org/fact', title: 'Fixture', content: 'Evidence 42' }] })) as typeof fetch
 
 describe('tool loop and protocol replay', () => {
+  test('裁决已读前序摘要时无需新的原生搜索事件', async () => {
+    const session = new SearchSession(settings, fixtureFetch)
+    await session.execute('web_search', '{"query":"existing evidence"}', signal())
+    const answer = await runModel({ input: { messages: [] }, config: {}, signal: signal(), search: session,
+      nativeSearch: true, requireNativeSearch: true, fetcher: fixtureFetch,
+      process: async input => {
+        expect(JSON.stringify(input.messages)).toContain('Evidence 42')
+        expect(input.tool_choice).toBe('auto')
+        return { content: '{"answer":"42"}' }
+      } })
+    expect(answer).toBe('{"answer":"42"}')
+    expect(session.trace.searches).toBe(1)
+  })
+
+  test('每题检索预搜为空后，模型仍可明确返回不确定', async () => {
+    const fetcher = (async () => Response.json({ results: [] })) as typeof fetch
+    const session = new SearchSession(settings, fetcher)
+    const review = '{"answer":"不确定","needs_review":true,"reason":"现有资料不足"}'
+    const answer = await runModel({ input: { messages: [{ role: 'user', content: 'Question' }] },
+      config: { model: 'deepseek-v4.1-flash' }, signal: signal(), search: session, fetcher,
+      process: async input => {
+        expect(JSON.stringify(input.messages)).toContain('no_results')
+        return { content: review }
+      } })
+    expect(answer).toBe(review)
+  })
+
   test('every-question mode searches before a model that ignores tool choice', async () => {
     const session = new SearchSession(settings, fixtureFetch)
     const answer = await runModel({ input: { messages: [{ role: 'user', content: 'Question' }] }, config: {}, signal: signal(), search: session, fetcher: fixtureFetch, searchQuery: 'exact question',

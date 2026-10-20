@@ -48,7 +48,7 @@ const response = (xml: string) => new Response(xml, {
 })
 
 describe('Bing RSS search evidence', () => {
-  test('中文题意的跑题结果被过滤，内置兜底也无证据时不接受答案', async () => {
+  test('中文题意的跑题结果返回 no_results，原模型无证据硬答被拦截', async () => {
     const query = '中国古代四大发明有哪些'
     const unrelated = rss([
       source('Pizza in Paris', 'https://example.com/pizza', 'Pizza and Paris travel guide'),
@@ -71,17 +71,19 @@ describe('Bing RSS search evidence', () => {
       search: session,
       fetcher,
       searchQuery: query,
-      process: async () => {
+      process: async input => {
         processCalls++
-        return { content: '{"answer":"不应作答"}' }
+        expect(JSON.stringify(input.messages)).toContain('no_results')
+        return { content: '{"answer":"A","needs_review":false}' }
       },
-    })).rejects.toThrow('内置搜索兜底未获得真实搜索事件和来源')
+    })).rejects.toThrow('每题检索模式未获得真实搜索来源')
 
-    expect(fetchCalls).toBe(2) // Bing request plus the Responses fallback.
+    expect(fetchCalls).toBe(1) // Only Bing; the original process receives the empty result.
     expect(fallbackCalls).toBe(1)
-    expect(processCalls).toBe(0)
+    expect(processCalls).toBe(1)
     expect(session.trace.sources).toHaveLength(0)
-    expect(session.trace.state).toBe('failed')
+    expect(session.trace.state).toBe('unavailable')
+    expect(session.searchBudgetUsed).toBe(1)
   })
 
   test('初次结果无关时，fallback 返回相关中文 RSS 后 always 模式才成功', async () => {

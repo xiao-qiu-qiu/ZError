@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { agreedAnswer, validateAnswer } from '../src/utils/answerDecision'
+import { agreedAnswer, isUncertainAnswer, resolveArbitration, serializeAnswer, validateAnswer } from '../src/utils/answerDecision'
 
 const multipleChoiceContext = {
   title: '下列哪些属于示例选项？',
@@ -9,6 +9,50 @@ const multipleChoiceContext = {
 }
 
 describe('answer decision validation', () => {
+  test('不确定标记只匹配完整短语', () => {
+    for (const marker of ['不确定', '无法确定', '无法判断', '证据不足', '待复核', ' UNKNOWN ', 'uncertain.']) {
+      expect(isUncertainAnswer(marker)).toBe(true)
+    }
+    for (const answer of ['不确定性原理', '研究不确定性', 'unknown variable', 'A', '正确', '']) {
+      expect(isUncertainAnswer(answer)).toBe(false)
+    }
+  })
+
+  test('完整不确定答案进入人工核查，不参与答案一致性', () => {
+    const context = { title: '判断题', type: 'judgement', options: '对\n错' }
+    const unsure = JSON.stringify({ answer: '无法确定', needs_review: false, reason: '题干缺少时间范围' })
+    expect(validateAnswer(unsure, context)).toEqual({
+      answer: '', key: '', needs_review: true, reason: '题干缺少时间范围',
+    })
+    expect(agreedAnswer([unsure, unsure], context)).toBeNull()
+    expect(agreedAnswer([JSON.stringify({ answer: '正确' }), unsure], context)).toBeNull()
+    expect(validateAnswer('不确定', context).needs_review).toBe(true)
+    expect(validateAnswer(JSON.stringify({ answer: 'unknown' }), { title: '问题', type: '简答题' }).needs_review).toBe(true)
+    expect(validateAnswer(JSON.stringify({ answer: '不确定性原理' }), { title: '原理名称', type: '简答题' }).needs_review).toBe(false)
+  })
+
+  test('裁决明确要求复核时保留原因并输出可见的不确定标记', () => {
+    const reason = '题干没有全面二字，现有资料不足以消除歧义'
+    const decision = resolveArbitration([
+      JSON.stringify({ answer: '不确定', needs_review: true, reason }),
+    ], { title: '判断题', type: 'judgement' })
+    expect(JSON.parse(serializeAnswer(decision))).toEqual({ answer: '不确定', needs_review: true, reason })
+  })
+
+  test('部分裁决不确定或裁决异常时保留具体原因', () => {
+    const decision = resolveArbitration([
+      JSON.stringify({ answer: '正确' }),
+      JSON.stringify({ answer: '', needs_review: true, reason: '资料互相矛盾' }),
+    ], { title: '判断题', type: 'judgement' }, ['裁决失败: 搜索服务超时'])
+    expect(decision.needs_review).toBe(true)
+    expect(decision.reason).toContain('资料互相矛盾')
+    expect(decision.reason).toContain('裁决失败: 搜索服务超时')
+    expect(resolveArbitration([], { title: '题目' }, ['裁决失败: 工具未启用']).reason).toBe('裁决失败: 工具未启用')
+    expect(resolveArbitration([
+      JSON.stringify({ answer: '对' }), JSON.stringify({ answer: '正确' }),
+    ], { title: '判断题', type: 'judgement' }).answer).toBe('正确')
+  })
+
   test('同一道多选题的选项顺序不同仍能达成一致', () => {
     const decision = agreedAnswer(
       [

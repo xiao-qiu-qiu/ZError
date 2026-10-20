@@ -427,6 +427,10 @@ const buildCommonHelpers = () => `
   };
 
   const normalizeResponsesPayload = (payload) => {
+    const responseStatus = payload.status || payload.response?.status;
+    if (payload.error || ['failed', 'incomplete', 'cancelled', 'in_progress', 'queued'].includes(responseStatus)) {
+      throw new Error(payload.error?.message || payload.response?.error?.message || '模型响应未完整完成');
+    }
     const content = extractResponsesText(payload);
     const reasoning = pickFirstString(
       payload.reasoning_content,
@@ -683,6 +687,7 @@ ${injectTemplateHelpers(modelId, thinking)}
   if (payload.stream && response.body) {
     return (async function* () {
       const toolCallState = new Map();
+      let completed = false;
 
       for await (const event of readSSEPayloads(response)) {
         if (event.error || event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') throw new Error(event.error?.message || event.response?.error?.message || '模型响应未完整完成');
@@ -693,6 +698,8 @@ ${injectTemplateHelpers(modelId, thinking)}
         }
         if (eventType === 'response.output_text.annotation.added') yield { annotations: [event.annotation] };
         if (eventType === 'response.completed' && event.response) {
+          if (event.response.status && event.response.status !== 'completed') throw new Error('模型响应未完整完成');
+          completed = true;
           const items = event.response.output || [];
           yield { search_items: items.filter(i => i.type === 'web_search_call'), annotations: items.flatMap(i => (i.content || []).flatMap(p => p.annotations || [])) };
         }
@@ -752,6 +759,7 @@ ${injectTemplateHelpers(modelId, thinking)}
           yield event;
         }
       }
+      if (!completed) throw new Error('模型响应流在完成前中断');
     })();
   }
 
