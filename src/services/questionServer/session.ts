@@ -2,6 +2,7 @@ import { settingsApi } from './deps'
 import { getReasoningContentValue } from './invoke'
 import { sendModelProgressToBackend } from './backend'
 import { checkAndShowUrlDialog, dispatchModelCallRequest } from './pipeline'
+import { mergeRequestLogSnapshot, type RequestLogSnapshotEntry } from './requestLogSnapshot'
 import {
   addRequestLog,
   applyRequestLogCompletePayload,
@@ -29,6 +30,7 @@ let logUpdateInterval: ReturnType<typeof setInterval> | null = null
 let sseEventSource: EventSource | null = null
 let unlistenModelCallRequest: (() => void) | null = null
 let unlistenRequestLogComplete: (() => void) | null = null
+let requestLogSnapshotVersion = 0
 
 export const checkTauriEnvironment = async () => {
   try {
@@ -152,7 +154,8 @@ export const startSSEConnection = () => {
     const sseUrl = serverUrl.value.replace('http://', 'http://').replace(':3000', ':3000') + '/api/logs/stream'
     console.log('连接SSE:', sseUrl)
 
-    sseEventSource = new EventSource(sseUrl)
+    const connection = new EventSource(sseUrl)
+    sseEventSource = connection
 
     // 监听所有类型的事件
     sseEventSource.onmessage = (event) => {
@@ -351,7 +354,10 @@ export const startSSEConnection = () => {
     })
 
     sseEventSource.addEventListener('open', () => {
+      if (sseEventSource !== connection) return
       console.log('SSE连接已建立')
+      stopLogPolling()
+      void fetchRequestLogs()
     })
 
     sseEventSource.addEventListener('message', (event) => {
@@ -363,7 +369,7 @@ export const startSSEConnection = () => {
       console.log('SSE连接状态:', sseEventSource?.readyState)
       // 连接错误时，回退到轮询模式
       setTimeout(() => {
-        if (serverRunning.value) {
+        if (serverRunning.value && sseEventSource === connection && connection.readyState !== EventSource.OPEN) {
           startLogPolling()
         }
       }, 5000)
@@ -386,20 +392,16 @@ export const stopSSEConnection = () => {
 
 // 启动实时更新机制（轮询模式，作为SSE的备用方案）
 export const startLogPolling = () => {
-  if (logUpdateInterval) {
-    clearInterval(logUpdateInterval)
-  }
+  if (logUpdateInterval) return
 
   console.log('SSE连接失败，启动轮询模式作为备用方案')
-  // 注意：这里不再调用fetchRequestLogs，因为我们已经使用SSE
-  // 轮询模式主要用于在SSE连接失败时尝试重新建立SSE连接
-  logUpdateInterval = setInterval(async () => {
-    if (serverRunning.value) {
-      // 尝试重新建立SSE连接
-      if (!sseEventSource || sseEventSource.readyState === EventSource.CLOSED) {
-        console.log('尝试重新建立SSE连接...')
-        startSSEConnection()
-      }
+  void fetchRequestLogs()
+  logUpdateInterval = setInterval(() => {
+    if (!serverRunning.value || sseEventSource?.readyState === EventSource.OPEN) return
+    void fetchRequestLogs()
+    if (!sseEventSource || sseEventSource.readyState === EventSource.CLOSED) {
+      console.log('尝试重新建立SSE连接...')
+      startSSEConnection()
     }
   }, 10000) // 每10秒尝试重新连接一次
 }
@@ -418,6 +420,7 @@ export const clearLogs = async () => {
     return
   }
 
+  requestLogSnapshotVersion += 1
   try {
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('clear_request_logs')
@@ -426,37 +429,21 @@ export const clearLogs = async () => {
   } catch (error) {
     console.error('清空请求日志失败:', error)
     clearAllRequestRuntimeState()
+  } finally {
+    requestLogSnapshotVersion += 1
   }
 }
 
-// 获取请求日志（保留此函数用于手动刷新或初始化，但不在SSE模式下自动调用）
 export const fetchRequestLogs = async () => {
-  if (!isTauri.value) {
-    console.log('不在 Tauri 环境中，跳过获取请求日志')
-    return
-  }
+  if (!isTauri.value) return
 
+  const version = requestLogSnapshotVersion
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    const logs = await invoke('get_request_logs')
-
-    // 转换日志格式以匹配前端接口
-    const formattedLogs = (logs as any[]).map((log: any) => ({
-      id: `${log.timestamp}-${Math.random().toString(36).substr(2, 9)}`,
-      timestamp: new Date(log.timestamp).getTime(),
-      method: log.method,
-      path: log.path,
-      status: log.status,
-      ip: '127.0.0.1', // 后端暂时没有IP信息，使用默认值
-      userAgent: 'Unknown', // 后端暂时没有User-Agent信息，使用默认值
-      responseTime: log.response_time
-    }))
-
-    // 只在没有SSE连接时更新日志，避免重复
-    if (!sseEventSource || sseEventSource.readyState !== EventSource.OPEN) {
-      requestLogs.value = formattedLogs
-      console.log('获取到请求日志:', requestLogs.value.length, '条')
-    }
+    const logs = await invoke<RequestLogSnapshotEntry[]>('get_request_logs')
+    if (version !== requestLogSnapshotVersion) return
+    mergeRequestLogSnapshot(requestLogs.value, logs)
+    trimRequestLogs()
   } catch (error) {
     console.error('获取请求日志失败:', error)
   }
@@ -501,6 +488,7 @@ export const addSampleLogs = () => {
 export const onVisibilityChange = () => {
   if (document.visibilityState !== 'visible') return
   if (serverRunning.value) {
+    void fetchRequestLogs()
     if (!sseEventSource || sseEventSource.readyState === EventSource.CLOSED) {
       startSSEConnection()
     }
@@ -536,6 +524,7 @@ export const bindQuestionServerEvents = async () => {
 }
 
 export const unbindQuestionServerEvents = () => {
+  requestLogSnapshotVersion += 1
   stopSSEConnection()
   stopLogPolling()
   clearAllRequestRuntimeState()

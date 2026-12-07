@@ -51,6 +51,7 @@ pub struct QueryResponse {
     pub code: i32,
     pub data: Option<Vec<QueryData>>,
     pub message: Option<String>,
+    pub search_evidence: Option<serde_json::Value>,
 }
 
 impl Serialize for QueryResponse {
@@ -70,6 +71,9 @@ impl Serialize for QueryResponse {
         if let Some(msg) = &self.message {
             map.serialize_entry("message", msg)?;
         }
+        if let Some(evidence) = &self.search_evidence {
+            map.serialize_entry("search_evidence", evidence)?;
+        }
         map.end()
     }
 }
@@ -87,6 +91,7 @@ impl<'de> Deserialize<'de> for QueryResponse {
                 let mut code = 0i32;
                 let mut data: Option<Vec<QueryData>> = None;
                 let mut message = None;
+                let mut search_evidence = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "code" => code = map.next_value()?,
@@ -101,6 +106,7 @@ impl<'de> Deserialize<'de> for QueryResponse {
                             }
                         }
                         "message" => message = map.next_value()?,
+                        "search_evidence" => search_evidence = map.next_value()?,
                         _ => {
                             let _: serde_json::Value = map.next_value()?;
                         }
@@ -110,6 +116,7 @@ impl<'de> Deserialize<'de> for QueryResponse {
                     code,
                     data,
                     message,
+                    search_evidence,
                 })
             }
         }
@@ -149,6 +156,7 @@ impl QueryResponse {
             code: 1,
             data: Some(data),
             message: None,
+            search_evidence: None,
         }
     }
 
@@ -158,6 +166,7 @@ impl QueryResponse {
             code: 0,
             data: None,
             message: Some("No matching records found".to_string()),
+            search_evidence: None,
         }
     }
 
@@ -167,6 +176,7 @@ impl QueryResponse {
             code: 0,
             data: None,
             message: Some(message),
+            search_evidence: None,
         }
     }
 }

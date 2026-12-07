@@ -56,7 +56,8 @@ describe('search workflow budget', () => {
     await expect(runWithFinalAnswer(session, seen)).resolves.toBe('fixture answer')
     expect(seen).toHaveLength(1)
     expect(toolNames(seen[0])).toEqual(['read_page'])
-    expect(toolNames(seen[0])).not.toContain('web_search')
+    expect(seen[0].messages[0].content).toContain('read_page')
+    expect(seen[0].messages[0].content).not.toContain('web_search')
 
     const exhausted = JSON.parse(await session.execute('web_search', JSON.stringify({ query: 'another fact' }), signal()))
     expect(exhausted.budget).toEqual({ searchesRemaining: 0, pagesRemaining: 1 })
@@ -71,6 +72,8 @@ describe('search workflow budget', () => {
     await expect(runWithFinalAnswer(session, seen)).resolves.toBe('fixture answer')
     expect(seen).toHaveLength(1)
     expect(toolNames(seen[0])).toEqual(['web_search'])
+    expect(seen[0].messages[0].content).toContain('web_search')
+    expect(seen[0].messages[0].content).not.toContain('read_page')
     expect(session.budget).toEqual({ searchesRemaining: 1, pagesRemaining: 0 })
   })
 })

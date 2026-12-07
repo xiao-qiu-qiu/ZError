@@ -457,7 +457,7 @@ export const analyzeUrlQuestion = async (requestId: string) => {
       questionType || ''
     )
 
-    const instruction = `\n\n请仔细分析上述题目，给出详细的解题过程和答案。${typeHint}\n在回答末尾，严格按照以下格式单独一行给出答案：\nANSWER: <答案>\n\n其中规则：\n${answerRule}`
+    const instruction = `\n\n请仔细分析上述题目。${typeHint}\n有充分把握时，给出解题过程，并在末尾单独一行给出答案：\nANSWER: <答案>\n\n作答规则：\n${answerRule}`
 
     // 上传图片按图号附加，旧请求仍从 URL 下载图片。
     const fullText = promptQuestion.title + optionsText + instruction

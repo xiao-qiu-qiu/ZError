@@ -1,24 +1,25 @@
 <template>
   <div v-if="props.activeTab !== 'questions' && props.activeTab !== 'import-tasks' && props.activeTab !== 'agent' && props.activeTab !== 'study' && props.activeTab !== 'campus' && props.activeTab !== 'browser'" class="tutorial-stepper">
-    <div class="step" :class="{ completed: isStep1Completed, active: !isStep1Completed }" @click="emit('guide-to', 'model-settings')">
+    <div class="step" :class="{ completed: isStep1Completed, active: !isStep1Completed && !isStep2Completed }" @click="emit('guide-to', 'model-settings')">
       <div class="step-indicator">
         <svg v-if="isStep1Completed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><polyline points="20 6 9 17 4 12"></polyline></svg>
         <span v-else>1</span>
       </div>
-      <span class="step-text">配置 AI 模型</span>
+      <span class="step-text">AI 模型（可选）</span>
       <div class="step-tooltip">
-        <strong>步骤 1：配置 AI 模型</strong><br>
+        <strong>可选：配置 AI 模型</strong><br>
+        已有题库可直接导入并启动服务，无需配置模型。题库命中时直接返回已有答案。<br><br>
         前往"设置 &gt; 模型设置"，选择一个 AI 平台并填写您的 API Key。<br>
         <a data-v-f7451f5a="" href="https://docs.zerror.cc/get-apiKey" target="_blank" rel="noopener noreferrer" class="api-doc-link">如何获取Api Key?</a><br><br>
-        <strong>必须完成：</strong><br>
+        <strong>需要 AI 补答时：</strong><br>
         • 在填写 API Key 的平台下，至少选择<strong>一个文本模型</strong>。<br>
         • （可选）还可以选择一个视觉和总结模型。
       </div>
     </div>
     <div class="step-connector" :class="{ completed: isStep1Completed }"></div>
-    <div class="step" :class="{ completed: isStep1Completed && isStep2Completed, active: isStep1Completed && !isStep2Completed }" @click="emit('guide-to', 'home')">
+    <div class="step" :class="{ completed: isStep2Completed, active: !isStep2Completed }" @click="emit('guide-to', 'home')">
       <div class="step-indicator">
-        <svg v-if="isStep1Completed && isStep2Completed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        <svg v-if="isStep2Completed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><polyline points="20 6 9 17 4 12"></polyline></svg>
         <span v-else>2</span>
       </div>
       <span class="step-text">启动服务</span>
@@ -27,10 +28,10 @@
         在"首页"<br>启动本地服务器。
       </div>
     </div>
-    <div class="step-connector" :class="{ completed: isStep1Completed && isStep2Completed }"></div>
-    <div class="step" :class="{ completed: isStep1Completed && isStep2Completed && isStep3Completed, active: isStep1Completed && isStep2Completed && !isStep3Completed }" @click="emit('guide-to', 'ocs-config')">
+    <div class="step-connector" :class="{ completed: isStep2Completed }"></div>
+    <div class="step" :class="{ completed: isStep2Completed && isStep3Completed, active: isStep2Completed && !isStep3Completed }" @click="emit('guide-to', 'ocs-config')">
       <div class="step-indicator">
-        <svg v-if="isStep1Completed && isStep2Completed && isStep3Completed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        <svg v-if="isStep2Completed && isStep3Completed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><polyline points="20 6 9 17 4 12"></polyline></svg>
         <span v-else>3</span>
       </div>
       <span class="step-text">让OCS连接题库</span>

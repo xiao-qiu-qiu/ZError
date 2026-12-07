@@ -1,4 +1,5 @@
 use jieba_rs::Jieba;
+use crate::answer_validation::{cached_options_equivalent, normalize_cached_text};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 use crate::logger::RequestLog;
@@ -3854,7 +3855,11 @@ fn score_question_row(
         }
     }
 
-    let title_similarity = compute_query_match_score(title, &question)?;
+    let title_similarity = if normalize_cached_text(title) == normalize_cached_text(&question) {
+        1.0
+    } else {
+        compute_query_match_score(title, &question)?
+    };
 
     let has_query_options = query_options.is_some();
     let option_similarity = match (
@@ -3862,7 +3867,11 @@ fn score_question_row(
         normalize_optional_query_text(db_options.as_deref()),
     ) {
         (Some(query_options), Some(db_options)) => {
-            compute_query_match_score(query_options, &db_options)
+            if cached_options_equivalent(query_options, &db_options) {
+                Some(1.0)
+            } else {
+                compute_query_match_score(query_options, &db_options)
+            }
         }
         _ => None,
     };
@@ -3897,19 +3906,16 @@ fn is_exact_question_match(
     query_options: Option<&str>,
     matched: &QuestionMatch,
 ) -> bool {
-    let Some(title_score) = compute_query_match_score(title, &matched.question) else {
-        return false;
-    };
-    if !is_exact_match_score(title_score) {
+    let normalized_title = normalize_cached_text(title);
+    if normalized_title.is_empty() || normalized_title != normalize_cached_text(&matched.question) {
         return false;
     }
 
     match normalize_optional_query_text(query_options) {
         None => true,
         Some(query_opts) => match normalize_optional_query_text(matched.options.as_deref()) {
-            Some(db_opts) => compute_query_match_score(&query_opts, &db_opts)
-                .map(is_exact_match_score)
-                .unwrap_or(false),
+            Some(db_opts) => normalize_cached_text(&query_opts) == normalize_cached_text(&db_opts)
+                || cached_options_equivalent(&query_opts, &db_opts),
             None => false,
         },
     }
@@ -3920,11 +3926,19 @@ fn scan_question_matches(
     options: Option<&str>,
 ) -> Result<Vec<QuestionMatch>, Box<dyn std::error::Error + Send + Sync>> {
     let db_path = get_db_path();
+    let conn = Connection::open(&db_path)?;
+    scan_question_matches_in_connection(&conn, title, options)
+}
+
+fn scan_question_matches_in_connection(
+    conn: &Connection,
+    title: &str,
+    options: Option<&str>,
+) -> Result<Vec<QuestionMatch>, Box<dyn std::error::Error + Send + Sync>> {
     let title_clone = title.to_string();
     let query_options = normalize_optional_query_text(options);
     let require_option_match = should_require_option_match(&title_clone);
 
-    let conn = Connection::open(&db_path)?;
     let mut stmt = conn.prepare(
         "SELECT Id, Question, Options, Answer, QuestionType, IsAi, COALESCE(IsPendingCorrection, 0)
          FROM AIResponses
@@ -3974,7 +3988,7 @@ fn scan_question_matches(
     Ok(results)
 }
 
-/// 仅返回题干（及有选项时的选项）规范化后 100% 相同的记录
+/// 返回题干仅排版不同、选项完整内容相同的记录，允许选项换序。
 pub async fn query_database_exact(
     title: &str,
     options: Option<&str>,
@@ -4498,7 +4512,7 @@ pub fn init_database_schema(db_path: &str) -> Result<(), String> {
 mod tests {
     use super::{
         compute_query_match_score, get_table_columns, init_database_schema, is_exact_match_score,
-        is_exact_question_match, score_question_row, QuestionMatch,
+        is_exact_question_match, scan_question_matches_in_connection, score_question_row, QuestionMatch,
     };
     use rusqlite::Connection;
     use uuid::Uuid;
@@ -4550,6 +4564,67 @@ mod tests {
             &matched
         ));
         assert!(is_exact_question_match("下列哪项正确", None, &matched));
+    }
+
+    #[test]
+    fn exact_question_match_accepts_formatting_and_shuffled_options() {
+        let matched = QuestionMatch {
+            id: 1,
+            question: "下列哪项\n正确".into(),
+            options: Some("A. 甲<br>B. 乙".into()),
+            answer: "A".into(),
+            question_type: Some("single".into()),
+            is_ai: false,
+            is_pending_correction: false,
+            score: 1.0,
+        };
+        assert!(is_exact_question_match("下列哪项正确", Some("A. 乙\nB. 甲"), &matched));
+        assert!(!is_exact_question_match("下列哪项正确", Some("A. 丙\nB. 甲"), &matched));
+        assert!(score_question_row("下列哪项正确", &Some("A. 乙\nB. 甲".into()), true,
+            matched.id, matched.question, matched.options, matched.answer, matched.question_type,
+            false, false).is_some());
+    }
+
+    #[test]
+    fn imported_bank_fixture_finds_local_answers_without_model_configuration() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE AIResponses (
+            Id INTEGER PRIMARY KEY, Question TEXT, Options TEXT, Answer TEXT,
+            QuestionType TEXT, IsAi INTEGER, IsPendingCorrection INTEGER);
+            INSERT INTO AIResponses VALUES
+            (1, '下列哪项<br>正确', 'A. 甲<br>B. 乙', 'A', 'single', 0, 0),
+            (2, '下列哪项正确', 'A. 甲<br>B. 丙', 'A', 'single', 0, 0),
+            (3, '下列哪项正确', 'A. 甲<br>B. 乙', 'B', 'single', 0, 1);").unwrap();
+        let title = "下列哪项正确";
+        let options = Some("A. 乙\nB. 甲");
+        let hits: Vec<_> = scan_question_matches_in_connection(&conn, title, options)
+            .unwrap().into_iter().filter(|row| is_exact_question_match(title, options, row)).collect();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, 1);
+        let decoded = crate::answer_validation::validate_and_normalize_answer(
+            &hits[0].answer, &hits[0].question, hits[0].options.as_deref(), hits[0].question_type.as_deref(),
+        ).unwrap();
+        assert_eq!(crate::answer_validation::validate_decoded_answer(
+            &decoded, title, options, Some("single"),
+        ).unwrap(), "甲");
+    }
+
+    #[test]
+    fn exact_question_match_keeps_image_identity_and_letter_case() {
+        let mut matched = QuestionMatch {
+            id: 1,
+            question: "图片 https://example.test/A.png".into(),
+            options: None,
+            answer: "甲".into(),
+            question_type: None,
+            is_ai: false,
+            is_pending_correction: false,
+            score: 1.0,
+        };
+        assert!(!is_exact_question_match("图片 https://example.test/B.png", None, &matched));
+        assert!(!is_exact_question_match("图片 https://example.test/a.png", None, &matched));
+        matched.question = "CO 的名称".into();
+        assert!(!is_exact_question_match("Co 的名称", None, &matched));
     }
 
     #[test]

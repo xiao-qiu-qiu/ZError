@@ -1,6 +1,12 @@
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+fn html_line_breaks() -> &'static Regex {
+    static LINE_BREAKS: OnceLock<Regex> = OnceLock::new();
+    LINE_BREAKS.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").unwrap())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelAnswer {
@@ -31,6 +37,7 @@ enum AnswerKind {
     Choice,
     Judgement,
     Completion,
+    Text,
     Other,
 }
 
@@ -58,16 +65,67 @@ fn detect_answer_kind(question_type: Option<&str>) -> AnswerKind {
         AnswerKind::Completion
     } else if normalized.contains("choice") || raw.contains("选择") {
         AnswerKind::Choice
+    } else if normalized.contains("short") || normalized.contains("essay")
+        || normalized == "text" || raw.contains("简答") || raw.contains("解答") {
+        AnswerKind::Text
     } else {
         AnswerKind::Other
     }
 }
 
-fn parse_labeled_options(options: &str) -> ParsedOptions {
-    let normalized = options.replace("\r\n", "\n");
-    let Ok(label_re) = Regex::new(r"(?i)(^|\s)([A-Z])[\.、．\)）]\s*") else {
-        return ParsedOptions::default();
+pub(crate) fn cached_question_types_compatible(
+    request_type: Option<&str>,
+    cached_type: Option<&str>,
+) -> bool {
+    use AnswerKind::*;
+    match (detect_answer_kind(request_type), detect_answer_kind(cached_type)) {
+        (Other, _) | (_, Other) => true,
+        (Choice, Single | Multiple) | (Single | Multiple, Choice) => true,
+        (request, cached) => request == cached,
+    }
+}
+
+/// Only discard presentation whitespace; keep word boundaries, punctuation,
+/// letter case and image URLs so a different question never becomes an exact hit.
+pub(crate) fn normalize_cached_text(text: &str) -> String {
+    let text = html_line_breaks().replace_all(text, " ");
+    let chars: Vec<char> = text.trim().chars().collect();
+    let needs_boundary = |c: char| c.is_ascii()
+        || (c.is_alphanumeric() && !matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'));
+    let mut normalized = String::new();
+    for (index, &character) in chars.iter().enumerate() {
+        if !character.is_whitespace() {
+            normalized.push(character);
+        } else if index > 0 && !chars[index - 1].is_whitespace() {
+            if let Some(&next) = chars[index + 1..].iter().find(|c| !c.is_whitespace()) {
+                if needs_boundary(chars[index - 1]) || needs_boundary(next) {
+                    normalized.push(' ');
+                }
+            }
+        }
+    }
+    normalized
+}
+
+pub(crate) fn cached_options_equivalent(left: &str, right: &str) -> bool {
+    let option_values = |raw: &str| {
+        let mut values: Vec<_> = parse_options(Some(raw))
+            .values
+            .iter()
+            .map(|value| normalize_cached_text(value))
+            .collect();
+        values.sort();
+        values
     };
+    let left = option_values(left);
+    let right = option_values(right);
+    left.len() >= 2 && left == right
+}
+
+fn parse_labeled_options(options: &str) -> ParsedOptions {
+    let normalized = html_line_breaks().replace_all(options, "\n").replace("\r\n", "\n");
+    static LABELS: OnceLock<Regex> = OnceLock::new();
+    let label_re = LABELS.get_or_init(|| Regex::new(r"(?i)(^|\s)([A-Z])[\.、．\)）]\s*").unwrap());
     let matches: Vec<_> = label_re.captures_iter(&normalized).collect();
     if matches.len() < 2 {
         return ParsedOptions::default();
@@ -119,7 +177,7 @@ fn parse_options(options: Option<&str>) -> ParsedOptions {
         return labeled;
     }
 
-    let values: Vec<String> = options
+    let values: Vec<String> = html_line_breaks().replace_all(options, "\n")
         .replace("\r\n", "\n")
         .lines()
         .map(str::trim)
@@ -212,23 +270,36 @@ fn validate_choice(
     answer: &str,
     options: Option<&str>,
     kind: AnswerKind,
+    decode_letters: bool,
 ) -> Result<String, String> {
     let parsed_options = parse_options(options);
     if parsed_options.values.len() < 2 {
         return Err("选择题缺少可识别的选项".to_string());
     }
 
-    let normalized = normalize_choice_answer(answer, &parsed_options);
+    let normalized = if decode_letters {
+        normalize_choice_answer(answer, &parsed_options)
+    } else {
+        answer.to_string()
+    };
     let mut parts = answer_parts(&normalized)?;
     if kind == AnswerKind::Single && parts.len() != 1 {
         return Err("单选题必须且只能有一个答案".to_string());
     }
 
     let mut seen = HashSet::new();
-    for part in &parts {
-        if !parsed_options.values.iter().any(|option| option == part) {
+    for part in &mut parts {
+        let normalized_part = normalize_cached_text(part);
+        let matching_options: Vec<_> = parsed_options.values.iter()
+            .filter(|option| normalize_cached_text(option) == normalized_part)
+            .collect();
+        if matching_options.is_empty() {
             return Err(format!("答案不在题目选项中：{}", part));
         }
+        if matching_options.len() != 1 {
+            return Err(format!("答案对应多个相同选项：{}", part));
+        }
+        *part = matching_options[0].clone();
         if !seen.insert(part.clone()) {
             return Err(format!("答案包含重复选项：{}", part));
         }
@@ -258,6 +329,27 @@ pub(crate) fn validate_and_normalize_answer(
     options: Option<&str>,
     question_type: Option<&str>,
 ) -> Result<String, String> {
+    validate_answer(answer, question, options, question_type, true)
+}
+
+/// A cached answer was already decoded using its original options. Never decode
+/// its text as letters a second time against a potentially reordered question.
+pub(crate) fn validate_decoded_answer(
+    answer: &str,
+    question: &str,
+    options: Option<&str>,
+    question_type: Option<&str>,
+) -> Result<String, String> {
+    validate_answer(answer, question, options, question_type, false)
+}
+
+fn validate_answer(
+    answer: &str,
+    question: &str,
+    options: Option<&str>,
+    question_type: Option<&str>,
+    decode_letters: bool,
+) -> Result<String, String> {
     let trimmed = answer.trim();
     if trimmed.is_empty() {
         return Err("答案为空".to_string());
@@ -266,9 +358,13 @@ pub(crate) fn validate_and_normalize_answer(
         return Err("模型明确表示不确定，需人工核查".to_string());
     }
 
-    match detect_answer_kind(question_type) {
+    let kind = match detect_answer_kind(question_type) {
+        AnswerKind::Other if parse_options(options).values.len() >= 2 => AnswerKind::Choice,
+        kind => kind,
+    };
+    match kind {
         kind @ (AnswerKind::Single | AnswerKind::Multiple | AnswerKind::Choice) => {
-            validate_choice(trimmed, options, kind)
+            validate_choice(trimmed, options, kind, decode_letters)
         }
         AnswerKind::Judgement => {
             let normalized = trimmed.to_lowercase();
@@ -292,7 +388,7 @@ pub(crate) fn validate_and_normalize_answer(
             }
             Ok(parts.join("###"))
         }
-        AnswerKind::Other => Ok(trimmed.to_string()),
+        AnswerKind::Text | AnswerKind::Other => Ok(trimmed.to_string()),
     }
 }
 
@@ -402,7 +498,45 @@ pub(crate) fn parse_model_answer(content: &str) -> Result<ModelAnswer, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_uncertain_answer, parse_model_answer, validate_and_normalize_answer};
+    use super::{
+        cached_options_equivalent, cached_question_types_compatible, is_uncertain_answer,
+        normalize_cached_text, parse_model_answer, validate_and_normalize_answer,
+    };
+
+    #[test]
+    fn cache_formatting_keeps_meaningful_text_and_urls() {
+        assert_eq!(normalize_cached_text("题干\n  内容<br/>下一行"), "题干内容下一行");
+        assert_eq!(normalize_cached_text("New  \n York"), "New York");
+        assert_ne!(normalize_cached_text("a b"), normalize_cached_text("ab"));
+        assert_ne!(normalize_cached_text("CO"), normalize_cached_text("Co"));
+        assert_ne!(normalize_cached_text("https://example.test/A.png"), normalize_cached_text("https://example.test/a.png"));
+        assert_ne!(normalize_cached_text("https://example.test/ 甲"), normalize_cached_text("https://example.test/甲"));
+    }
+
+    #[test]
+    fn cache_options_allow_reordering_but_preserve_the_complete_set() {
+        assert!(cached_options_equivalent("A. 甲<br>B. New  York", "A. New York\nB. 甲"));
+        assert!(cached_options_equivalent("甲<br>乙", "A. 乙\nB. 甲"));
+        assert!(!cached_options_equivalent("A. 甲\nB. 乙", "A. 甲\nB. 丙"));
+        assert!(!cached_options_equivalent("A. https://example.test/1.png\nB. 乙", "A. https://example.test/2.png\nB. 乙"));
+    }
+
+    #[test]
+    fn rejects_known_question_type_conflicts() {
+        assert!(cached_question_types_compatible(Some("single"), Some("单选题")));
+        assert!(cached_question_types_compatible(Some("choice"), Some("多选题")));
+        assert!(cached_question_types_compatible(None, Some("单选题")));
+        assert!(!cached_question_types_compatible(Some("multiple"), Some("单选题")));
+        assert!(!cached_question_types_compatible(Some("completion"), Some("判断题")));
+    }
+
+    #[test]
+    fn choice_validation_infers_missing_type_and_rejects_ambiguous_options() {
+        assert_eq!(validate_and_normalize_answer("B", "题目", Some("A. 甲\nB. New  York"), None).unwrap(), "New  York");
+        assert_eq!(validate_and_normalize_answer("New  York", "题目", Some("A. New York\nB. 甲"), None).unwrap(), "New York");
+        assert!(validate_and_normalize_answer("丙", "题目", Some("A. 甲\nB. 乙"), None).is_err());
+        assert!(validate_and_normalize_answer("A", "题目", Some("A. 甲\nB. 甲"), Some("single")).is_err());
+    }
 
     #[test]
     fn uncertainty_markers_require_a_complete_phrase() {

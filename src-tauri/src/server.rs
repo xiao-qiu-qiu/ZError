@@ -1,5 +1,8 @@
 use crate::app_activity::{begin_server_activity, end_server_activity};
-use crate::answer_validation::{parse_model_answer, validate_and_normalize_answer};
+use crate::answer_validation::{
+    cached_question_types_compatible, parse_model_answer, validate_and_normalize_answer,
+    validate_decoded_answer,
+};
 use crate::database::{
     get_ai_response_by_id, insert_ai_response, query_database_candidates, query_database_exact,
     set_question_pending_correction, QuestionMatch,
@@ -450,11 +453,22 @@ fn restore_ocs_image_answer(request: &QueryRequest, answer: &str) -> Result<Stri
     }).collect::<Result<Vec<_>, String>>().map(|parts| parts.join("###"))
 }
 
-fn answer_review_error(reason: impl AsRef<str>) -> (u16, QueryResponse) {
-    (
-        422,
-        QueryResponse::error(format!("答案待复核：{}", reason.as_ref())),
-    )
+fn answer_review_error(reason: impl AsRef<str>, evidence: Option<Value>) -> (u16, QueryResponse) {
+    let mut response = QueryResponse::error(format!("答案待复核：{}", reason.as_ref()));
+    response.search_evidence = evidence;
+    (422, response)
+}
+
+fn has_cacheable_image_identity(request: &QueryRequest) -> bool {
+    let raw = format!("{}\n{}", request.title, request.options.as_deref().unwrap_or_default());
+    request.images.iter().enumerate().all(|(index, _)| {
+        let reference = format!("[图片{}]", index + 1);
+        restore_ocs_image_answer(request, &reference).is_ok_and(|restored| {
+            !restored.contains(&reference)
+                && (contains_url(&restored) || restored.contains("data:image/"))
+                && raw.contains(&restored)
+        })
+    })
 }
 
 fn query_http_reply(
@@ -466,6 +480,9 @@ fn query_http_reply(
 }
 
 fn validate_cached_answer(request: &QueryRequest, matched: &QuestionMatch) -> Result<String, String> {
+    if !cached_question_types_compatible(request.query_type.as_deref(), matched.question_type.as_deref()) {
+        return Err("题库记录与当前题目的题型不一致".to_string());
+    }
     let request_question_type = request
         .query_type
         .as_deref()
@@ -488,7 +505,7 @@ fn validate_cached_answer(request: &QueryRequest, matched: &QuestionMatch) -> Re
         .or(matched.options.as_deref());
     let request_question_type = request_question_type
         .or(matched.question_type.as_deref());
-    validate_and_normalize_answer(
+    validate_decoded_answer(
         &decoded_answer,
         &request.title,
         request_options,
@@ -549,21 +566,23 @@ async fn wait_and_store_ai_answer(
                 return (status, QueryResponse::error(err_msg));
             }
 
+            let evidence = serde_json::from_str::<Value>(&model_content)
+                .ok().and_then(|value| value.get("_search").filter(|trace| trace.is_object()).cloned());
             let parsed_answer = match parse_model_answer(&model_content) {
                 Ok(parsed) => parsed,
                 Err(reason) => {
                     println!("⚠️ 模型答案 JSON 校验失败: {}", reason);
-                    return answer_review_error(reason);
+                    return answer_review_error(reason, evidence);
                 }
             };
             if parsed_answer.needs_review {
                 println!("⚠️ 模型将答案标记为 needs_review");
-                return answer_review_error(parsed_answer.reason.as_deref().unwrap_or("不确定，需人工核查"));
+                return answer_review_error(parsed_answer.reason.as_deref().unwrap_or("不确定，需人工核查"), evidence);
             }
 
             let restored_answer = match restore_ocs_image_answer(request, &parsed_answer.answer) {
                 Ok(answer) => answer,
-                Err(reason) => return answer_review_error(reason),
+                Err(reason) => return answer_review_error(reason, evidence),
             };
             let extracted_answer = match validate_and_normalize_answer(
                 &restored_answer,
@@ -574,7 +593,7 @@ async fn wait_and_store_ai_answer(
                 Ok(answer) => answer,
                 Err(reason) => {
                     println!("⚠️ 模型答案内容校验失败: {}", reason);
-                    return answer_review_error(reason);
+                    return answer_review_error(reason, evidence);
                 }
             };
 
@@ -608,8 +627,7 @@ async fn wait_and_store_ai_answer(
                 true,
                 false,
             );
-            data.search_evidence = serde_json::from_str::<Value>(&model_content)
-                .ok().and_then(|v| v.get("_search").cloned());
+            data.search_evidence = evidence;
             (200, QueryResponse::success(vec![data]))
         }
         Err(e) => {
@@ -634,6 +652,14 @@ async fn resolve_query_with_same_question_check(
         if !has_url {
             has_url = contains_url(options);
         }
+    }
+
+    // 附件字节没有存入题库；只在每张图片都有保留于原文的身份信息时复用。
+    if !has_cacheable_image_identity(request) {
+        println!("🔍 图片附件缺少可复用的原始图片标识，进入图片答题");
+        return wait_and_store_ai_answer(
+            logger, app, request, request_id, request_origin, has_url,
+        ).await;
     }
 
     // 1) 精确命中直接返回
@@ -736,9 +762,9 @@ async fn resolve_query_with_same_question_check(
         {
             Ok(judge_content) => {
                 println!("✅ 同题判断结果: {}", judge_content);
-                // 未选择模型等客户端错误：直接返回，避免再回落正常答题又等一轮
+                // 题库模式未命中或未选择模型：直接返回，避免再等待一轮。
                 if let Some((status, err_msg)) = classify_model_failure(&judge_content) {
-                    if status == 400 && err_msg.contains("未选择模型") {
+                    if status == 404 || (status == 400 && err_msg.contains("未选择模型")) {
                         return (status, QueryResponse::error(err_msg));
                     }
                 }
@@ -1594,10 +1620,12 @@ fn is_timeout_like_model_failure(text: &str) -> bool {
 }
 
 /// 将模型失败文本映射为 RequestLog 状态码：
-/// 未选择模型 → 400，超时类 → 408，其它 → 500
+/// 仅题库模式未命中 → 404，未选择模型 → 400，超时类 → 408，其它 → 500
 fn classify_model_failure(text: &str) -> Option<(u16, String)> {
     let err = is_model_error(text)?;
-    if err.contains("未选择模型") || text.contains("未选择模型") {
+    if err == "错误: 本地题库未命中，且未选择答题模型" {
+        Some((404, err))
+    } else if err.contains("未选择模型") || text.contains("未选择模型") {
         Some((400, "错误: 未选择模型".to_string()))
     } else if is_timeout_like_model_failure(&err) || is_timeout_like_model_failure(text) {
         Some((408, err))
@@ -1689,7 +1717,7 @@ fn is_model_error(text: &str) -> Option<String> {
 #[cfg(test)]
 mod same_question_tests {
     use super::{
-        classify_model_failure, exact_answers_conflict, parse_same_question_result,
+        classify_model_failure, exact_answers_conflict, has_cacheable_image_identity, parse_same_question_result,
         query_http_reply, validate_cached_answer,
     };
     use crate::database::QuestionMatch;
@@ -1719,6 +1747,22 @@ mod same_question_tests {
             "f(https://example.test/a.png)###https://example.test/b.png");
         assert_eq!(super::restore_ocs_image_answer(&request, "[图片1]").unwrap(), "https://example.test/t.png");
         assert!(super::restore_ocs_image_answer(&request, "[图片9]").is_err());
+        assert!(has_cacheable_image_identity(&request));
+    }
+
+    #[test]
+    fn attachments_without_original_image_identity_skip_cache() {
+        let mut request = QueryRequest {
+            title: "看图回答 [图片1]".into(),
+            images: vec!["data:image/png;base64,first".into()],
+            suggestion_title: Some("看图回答 [图片1]".into()),
+            ..QueryRequest::default()
+        };
+        assert!(!has_cacheable_image_identity(&request));
+        request.images[0] = "data:image/png;base64,second".into();
+        assert!(!has_cacheable_image_identity(&request));
+        request.title = "看图回答 https://example.test/figure.png".into();
+        assert!(has_cacheable_image_identity(&request));
     }
 
     #[test]
@@ -1748,8 +1792,21 @@ mod same_question_tests {
     }
 
     #[test]
+    fn local_bank_miss_without_model_is_a_clear_404() {
+        let message = "错误: 本地题库未命中，且未选择答题模型";
+        assert_eq!(classify_model_failure(message), Some((404, message.to_string())));
+    }
+
+    #[test]
     fn query_reply_uses_review_http_status() {
-        let reply = query_http_reply(422, &QueryResponse::error("答案待复核".to_string()));
+        let trace = serde_json::json!({"state":"unavailable","searches":0,"pages":0,"sources":[],"messages":[]});
+        let (status, response) = super::answer_review_error("未取得来源", Some(trace.clone()));
+        let stored = serde_json::to_value(&response).unwrap();
+        assert_eq!(stored["code"], 0);
+        assert!(stored["data"].is_null());
+        assert_eq!(stored["search_evidence"], trace);
+        assert_eq!(serde_json::from_value::<QueryResponse>(stored).unwrap().search_evidence, Some(trace));
+        let reply = query_http_reply(status, &response);
         assert_eq!(reply.into_response().status(), 422);
     }
 
@@ -1773,6 +1830,43 @@ mod same_question_tests {
         };
 
         assert_eq!(validate_cached_answer(&request, &matched), Ok("甲".to_string()));
+    }
+
+    #[test]
+    fn cached_answers_reject_type_conflicts_and_missing_letter_mapping() {
+        let mut request = QueryRequest {
+            title: "选择正确选项".into(),
+            options: Some("A. 乙\nB. 甲".into()),
+            query_type: Some("multiple".into()),
+            ..QueryRequest::default()
+        };
+        let mut matched = QuestionMatch {
+            id: 1,
+            question: request.title.clone(),
+            options: Some("A. 甲\nB. 乙".into()),
+            answer: "A".into(),
+            question_type: Some("single".into()),
+            is_ai: false,
+            is_pending_correction: false,
+            score: 1.0,
+        };
+        assert!(validate_cached_answer(&request, &matched).is_err());
+        request.query_type = Some("single".into());
+        matched.options = None;
+        assert!(validate_cached_answer(&request, &matched).is_err());
+        request.query_type = None;
+        matched.question_type = None;
+        assert!(validate_cached_answer(&request, &matched).is_err());
+        request.query_type = Some("single".into());
+        matched.question_type = Some("single".into());
+        matched.options = Some("A. 甲\nB. 乙".into());
+        request.options = Some("A. 甲\nB. 丙".into());
+        matched.answer = "B".into();
+        assert!(validate_cached_answer(&request, &matched).is_err());
+        matched.options = Some("A. C\nB. 氧\nC. 氮".into());
+        matched.answer = "C".into();
+        request.options = Some("A. 氢\nB. 氧\nC. 氮".into());
+        assert!(validate_cached_answer(&request, &matched).is_err());
     }
 
     #[test]

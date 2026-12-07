@@ -48,6 +48,78 @@ const response = (xml: string) => new Response(xml, {
 })
 
 describe('Bing RSS search evidence', () => {
+  for (const attempt of ['text-call', 'json-call', 'failed-event', 'direct', 'uncertain', 'upstream-524'] as const) test(`内置优先策略按真实查证意图决定是否访问 Bing：${attempt}`, async () => {
+    const query = '八路军 抗日根据地'
+    const evidence = source('八路军抗日根据地', 'https://example.org/archive', '资料列出了八路军开辟的各抗日根据地。')
+    const direct = '{"answer":"直接回答"}'
+    const reviewed = '{"answer":"不确定","needs_review":true,"reason":"题意不全"}'
+    const checked = '{"answer":"依据资料作答"}'
+    const modelText = attempt === 'text-call' ? `<｜DSML｜calls><｜DSML｜invoke name="search"><｜DSML｜parameter name="query" string="true">${query}</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜calls>`
+      : attempt === 'json-call' ? `<tool_call>${JSON.stringify({ name: 'web_search', arguments: { query, count: 5 } })}</tool_call>` : attempt === 'direct' ? direct : reviewed
+    const routes: string[] = []
+    const fetcher = (async (url, init) => {
+      const path = new URL(String(url))
+      routes.push(path.pathname)
+      if (path.pathname === '/v1/responses' && attempt === 'upstream-524') return new Response(null, { status: 524 })
+      if (path.pathname === '/v1/responses') return Response.json({ status: 'completed', output: [
+        ...(attempt === 'failed-event' ? [{ type: 'web_search_call', id: 'failed-1', status: 'failed', action: { type: 'search', query } }] : []),
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: modelText }] },
+      ] })
+      expect(path.hostname).toBe('www.bing.com')
+      expect(path.searchParams.get('q')).toBe(query)
+      expect(new Headers(init?.headers).has('authorization')).toBe(false)
+      return response(rss([evidence]))
+    }) as typeof fetch
+    const session = new SearchSession(settings({ mode: 'auto', provider: 'native-bing' }), fetcher)
+    const result = await runModel({ input: { messages: [{ role: 'user', content: '题目' }], stream: false },
+      config: { baseUrl: 'https://model.example.org/v1', model: 'deepseek-v4.1-flash', protocol: 'openai-chat' },
+      search: session, searchQuery: query, fetcher, signal: signal(), process: async input => {
+        routes.push('original-model')
+        if (attempt === 'upstream-524') {
+          expect(input.tool_choice).toBe('auto')
+          return { content: direct }
+        }
+        expect(JSON.stringify(input.messages)).toContain(evidence.snippet)
+        expect(JSON.stringify(input.messages)).not.toContain('DSML')
+        return { content: checked }
+      } })
+    if (attempt === 'direct' || attempt === 'uncertain') {
+      expect(routes).toEqual(['/v1/responses'])
+      expect(result).toBe(modelText)
+    } else if (attempt === 'upstream-524') {
+      expect(routes).toEqual(['/v1/responses', 'original-model'])
+      expect(result).toBe(direct)
+      expect(session.trace.messages.some(message => message.includes('524'))).toBe(true)
+    } else {
+      expect(routes).toEqual(['/v1/responses', '/search', 'original-model'])
+      expect(result).toBe(checked)
+      expect(session.trace.sources).toEqual([evidence])
+      expect(session.searchBudgetUsed).toBe(1)
+    }
+  })
+
+  test('原生返回损坏的工具标签时，从原问题恢复，不发送标签里的检索词', async () => {
+    const routes: string[] = []
+    const fetcher = (async (url: RequestInfo | URL) => {
+      routes.push(new URL(String(url)).pathname)
+      return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant',
+        content: [{ type: 'output_text', text: '<tool_uses><tool_use><query>discard-this</query></tool_uses>' }],
+      }] })
+    }) as typeof fetch
+    const session = new SearchSession(settings({ mode: 'auto', provider: 'native-bing' }), fetcher)
+    const result = await runModel({ input: { messages: [{ role: 'user', content: 'original' }], stream: false },
+      config: { baseUrl: 'https://model.example.org/v1', model: 'fixture', protocol: 'openai-chat' },
+      search: session, searchQuery: 'original', fetcher, signal: signal(), process: async input => {
+        routes.push('original-model')
+        expect(input.tool_choice).toBe('auto')
+        expect(JSON.stringify(input.messages)).not.toContain('discard-this')
+        return { content: '{"answer":"42"}' }
+      } })
+    expect(result).toBe('{"answer":"42"}')
+    expect(routes).toEqual(['/v1/responses', 'original-model'])
+    expect(session.evidenceQuery).toBe('')
+  })
+
   test('中文题意的跑题结果返回 no_results，原模型无证据硬答被拦截', async () => {
     const query = '中国古代四大发明有哪些'
     const unrelated = rss([
@@ -153,6 +225,40 @@ describe('Bing RSS search evidence', () => {
     const result = JSON.parse(await session.execute('web_search', JSON.stringify({ query }), signal())) as { sources: SearchSource[] }
     expect(result.sources).toEqual([pizza])
     expect(fallbackCalls).toBe(0)
+  })
+
+  test('内置转 Bing 复用公开 RSS 路径，忽略已保存的搜索服务凭据', async () => {
+    const query = '中国古代四大发明'
+    const unrelated = source('Pizza in Paris', 'https://example.com/pizza', 'Pizza and Paris travel guide')
+    const relevant = source(query, 'https://example.com/inventions', '造纸术、印刷术、火药和指南针')
+    const requests: { input: RequestInfo | URL; init?: RequestInit }[] = []
+    const directCalls: [string, number][] = []
+    const fetcher = (async (input, init) => {
+      requests.push({ input, init })
+      return response(rss([unrelated]))
+    }) as typeof fetch
+    const session = new SearchSession(settings({
+      provider: 'native-bing',
+      apiKey: 'search-key-fixture',
+      baseUrl: 'https://configured.example.org/',
+    }), fetcher, undefined, async (directQuery, timeoutSeconds) => {
+      directCalls.push([directQuery, timeoutSeconds])
+      return rss([unrelated, relevant])
+    })
+
+    const result = JSON.parse(await session.execute('web_search', JSON.stringify({ query }), signal()))
+
+    expect(requests).toHaveLength(1)
+    const [request] = requests
+    const url = new URL(String(request.input))
+    expect(url.origin + url.pathname).toBe('https://www.bing.com/search')
+    expect([...url.searchParams.entries()]).toEqual([['q', query], ['format', 'rss']])
+    expect([...new Headers(request.init?.headers).keys()]).toEqual(['user-agent'])
+    expect(request.init?.credentials).toBe('omit')
+    expect(request.init?.body).toBeUndefined()
+    expect(directCalls).toEqual([[query, 20]])
+    expect(result.sources).toEqual([relevant])
+    expect(session.searchBudgetUsed).toBe(1)
   })
 
   test('中英文相关性均可识别，纯 XML 错误页面不视为 RSS', () => {

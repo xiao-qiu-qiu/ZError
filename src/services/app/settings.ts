@@ -68,7 +68,8 @@ export interface AlgorithmConfig {
 }
 
 export type SearchMode = 'off' | 'auto' | 'always'
-export type SearchProvider = 'native' | 'bing' | 'tavily' | 'searxng'
+const SEARCH_PROVIDERS = ['native', 'native-bing', 'bing', 'tavily', 'searxng'] as const
+export type SearchProvider = typeof SEARCH_PROVIDERS[number]
 
 export interface SearchSettings {
   mode: SearchMode
@@ -127,11 +128,11 @@ const normalizeInteger = (value: unknown, fallback: number, min: number, max: nu
 const normalizeSearchSettings = (value: unknown, fallback: SearchSettings = DEFAULT_SEARCH_SETTINGS): SearchSettings => {
   const source = isSettingsRecord(value) ? value : {}
   const mode = source.mode
-  const provider = source.provider
+  const provider = SEARCH_PROVIDERS.find(candidate => candidate === source.provider)
 
   return {
     mode: mode === 'off' || mode === 'auto' || mode === 'always' ? mode : fallback.mode,
-    provider: provider === 'native' || provider === 'bing' || provider === 'tavily' || provider === 'searxng' ? provider : fallback.provider,
+    provider: provider ?? fallback.provider,
     apiKey: typeof source.apiKey === 'string' ? source.apiKey : fallback.apiKey,
     baseUrl: typeof source.baseUrl === 'string' ? source.baseUrl : fallback.baseUrl,
     maxSearches: normalizeInteger(source.maxSearches, fallback.maxSearches, 1, 10),
@@ -191,6 +192,7 @@ const SETTINGS_STORAGE_KEY = 'app_settings'
 class SettingsManager {
   private settings: AppSettings
   private listeners: Set<(settings: AppSettings) => void> = new Set()
+  private pendingFileWrite: Promise<void> = Promise.resolve()
 
   constructor() {
     this.settings = reactive(this.loadSettings())
@@ -241,7 +243,7 @@ class SettingsManager {
   /**
    * 保存设置到本地存储及 exe 同级目录的 config.json
    */
-  private saveSettings(): void {
+  private async saveSettings(): Promise<void> {
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings))
       this.notifyListeners()
@@ -249,12 +251,14 @@ class SettingsManager {
       console.error('保存设置失败:', error)
       throw new Error('设置保存失败')
     }
-    // 异步写入配置文件
     if (environmentDetector.isTauriEnvironment(true)) {
-      import('@tauri-apps/api/core').then(({ invoke }) => {
-        invoke('write_config', { content: JSON.stringify(this.settings, null, 2) })
-          .catch(e => console.warn('写入配置文件失败:', e))
+      const content = JSON.stringify(this.settings, null, 2)
+      const write = this.pendingFileWrite.then(async () => {
+        const { invoke } = await import('@tauri-apps/api/core')
+        await invoke('write_config', { content })
       })
+      this.pendingFileWrite = write.catch(() => {})
+      await write
     }
   }
 
@@ -266,7 +270,7 @@ class SettingsManager {
       () => this.settings,
       () => {
         if (this.settings.autoSave) {
-          this.saveSettings()
+          void this.saveSettings().catch(error => console.warn('自动保存设置失败:', error))
         }
       },
       { deep: true }
@@ -322,14 +326,7 @@ class SettingsManager {
    * 手动保存设置
    */
   save(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      try {
-        this.saveSettings()
-        resolve()
-      } catch (error) {
-        reject(error)
-      }
-    })
+    return this.saveSettings()
   }
 
   /**

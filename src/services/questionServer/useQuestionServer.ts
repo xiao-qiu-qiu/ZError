@@ -14,6 +14,7 @@ import {
   bindQuestionServerEvents,
   clearLogs,
   checkTauriEnvironment,
+  fetchRequestLogs,
   getServerStatus,
   onVisibilityChange,
   startServer,
@@ -37,6 +38,7 @@ export const useQuestionServer = () => {
   onMounted(async () => {
     serverPort.value = configuredPort.value
     await checkTauriEnvironment()
+    void fetchRequestLogs()
     setTimeout(async () => {
       await getServerStatus()
       if (serverRunning.value) startSSEConnection()

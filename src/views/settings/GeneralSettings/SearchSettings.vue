@@ -27,8 +27,9 @@
     <div class="setting-item">
       <div class="setting-info">
         <h3 class="setting-title">搜索供应商</h3>
-        <p v-if="searchSettings.provider === 'native'" class="setting-description">使用当前模型的 Responses 接口执行原生搜索，需供应商支持；联网是否成功以实际搜索事件和来源为准。</p>
-        <p v-else class="setting-description">GPT、Grok 优先使用模型原生搜索，失败后使用下方服务。公开搜索无需密钥。</p>
+        <p v-if="searchSettings.provider === 'native'" class="setting-description">仅使用当前模型供应商的 Responses 内置搜索，无公开搜索兜底。</p>
+        <p v-else-if="searchSettings.provider === 'native-bing'" class="setting-description">优先尝试模型内置搜索。回退时把搜索词发给公开 Bing，不发送密钥或自定义请求头。自动模式下，未请求检索便直接作答时不触发 Bing。</p>
+        <p v-else class="setting-description">GPT、Grok 优先使用模型原生搜索，失败后使用所选服务；其他模型直接使用所选服务。</p>
       </div>
       <div class="setting-control setting-control-wide">
         <select
@@ -38,6 +39,7 @@
           @change="updateSearch('provider', ($event.target as HTMLSelectElement).value)"
         >
           <option value="native">内置搜索</option>
+          <option value="native-bing">内置搜索优先，Bing 兜底</option>
           <option value="bing">公开搜索（Bing，无需密钥）</option>
           <option value="tavily">通用搜索(Tavily)</option>
           <option value="searxng">自建搜索(SearXNG)</option>
@@ -188,7 +190,7 @@
       </div>
     </div>
 
-    <p class="search-provider-note">GPT、Grok 优先原生搜索，失败后使用所选工具搜索；其他模型先使用所选服务。Bing 失败时会直连重试一次。</p>
+    <p v-if="searchSettings.provider === 'bing' || searchSettings.provider === 'native-bing'" class="search-provider-note">Bing 请求失败或没有相关结果时，会直连重试一次。</p>
   </section>
 </template>
 

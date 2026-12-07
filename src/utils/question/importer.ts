@@ -1,25 +1,14 @@
-import * as XLSX from 'xlsx';
-import { databaseService } from '../../services/app/database';
 import mammoth from 'mammoth';
 import { readFile } from '@tauri-apps/plugin-fs';
 import * as pdfjsLib from 'pdfjs-dist';
 import { parseDifficulty, parseImportance, parseMastery } from './questionMetrics';
+import { parseQuestionSpreadsheet, type ImportedQuestion } from './questionSpreadsheet';
 
 // 设置 worker 路径
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
   import.meta.url
 ).toString();
-
-interface ImportedQuestion {
-    question: string;
-    options: string | null;
-    answer: string;
-    question_type: string;
-    importance?: number;
-    mastery?: number;
-    difficulty?: number;
-}
 
 export const parseSoftwareExportedFile = async (filePath: string): Promise<ImportedQuestion[]> => {
     if (filePath.endsWith('.csv')) {
@@ -318,50 +307,12 @@ const parsePDFByRegex = async (loadingTask: any): Promise<ImportedQuestion[]> =>
 
 const parseCSV = async (filePath: string): Promise<ImportedQuestion[]> => {
     const content = await readFile(filePath);
-    const text = new TextDecoder().decode(content);
-    const rows = text.split('\n').map(row => row.split(','));
-    const strip = (value = '') => value.replace(/^\uFEFF/, '').replace(/^"|"$/g, '').replace(/""/g, '"');
-    const header = (rows[0] || []).map(strip);
-    const questionIdx = header.indexOf('题目');
-    const optionsIdx = header.indexOf('选项');
-    const answerIdx = header.indexOf('答案');
-    const typeIdx = header.indexOf('类型');
-    const importanceIdx = header.indexOf('重要性');
-    const masteryIdx = header.indexOf('掌握程度');
-    const difficultyIdx = header.indexOf('难度');
-    const questions: ImportedQuestion[] = [];
-    for (let i = 1; i < rows.length; i++) {
-        const row = rows[i];
-        if (row.length < 5) continue;
-        questions.push({
-            question: strip(row[questionIdx >= 0 ? questionIdx : 1]),
-            options: strip(row[optionsIdx >= 0 ? optionsIdx : 2]) || null,
-            answer: strip(row[answerIdx >= 0 ? answerIdx : 3]),
-            question_type: strip(row[typeIdx >= 0 ? typeIdx : 4]),
-            importance: parseImportance(importanceIdx >= 0 ? strip(row[importanceIdx]) : 0),
-            mastery: parseMastery(masteryIdx >= 0 ? strip(row[masteryIdx]) : 0),
-            difficulty: parseDifficulty(difficultyIdx >= 0 ? strip(row[difficultyIdx]) : 0),
-        });
-    }
-    return questions;
+    return parseQuestionSpreadsheet(content, 'csv');
 };
 
 const parseXLSX = async (filePath: string): Promise<ImportedQuestion[]> => {
     const content = await readFile(filePath);
-    const workbook = XLSX.read(content, { type: 'array' });
-    const sheetName = workbook.SheetNames[0];
-    const sheet = workbook.Sheets[sheetName];
-    const jsonData = XLSX.utils.sheet_to_json(sheet) as any[];
-
-    return jsonData.map(row => ({
-        question: row['题目'] || '',
-        options: row['选项'] || null,
-        answer: row['答案'] || '',
-        question_type: row['类型'] || '',
-        importance: parseImportance(row['重要性']),
-        mastery: parseMastery(row['掌握程度']),
-        difficulty: parseDifficulty(row['难度']),
-    }));
+    return parseQuestionSpreadsheet(content, 'xlsx');
 };
 
 const parseDOCX = async (filePath: string): Promise<ImportedQuestion[]> => {

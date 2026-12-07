@@ -49,9 +49,6 @@
   <OCSConfigDialog :visible="showOCSConfig" :current-port="configuredPort" @close="showOCSConfig = false"
     @test="testOCSConnection" />
 
-  <ModelWarningDialog :visible="showNoModelDialog" @close="showNoModelDialog = false"
-    @still-open="handleNoModelStillOpen" @select-model="handleNoModelSelect" />
-
   <!-- 后台自动渲染 URL 题目图片已移除，现直接使用原始 URL 渲染 img 标签 -->
 </template>
 
@@ -68,7 +65,6 @@ import HomeServerCard from './home/HomeServerCard.vue'
 import HomeRequestLogs from './home/HomeRequestLogs.vue'
 import HomeRequestDetails from './home/HomeRequestDetails.vue'
 import FolderPickerDialog from '../components/ui/FolderPickerDialog.vue'
-import ModelWarningDialog from './home/ModelWarningDialog.vue'
 
 defineEmits(['navigate'])
 const props = defineProps<{ collapseTrigger?: number }>()
@@ -106,8 +102,6 @@ const {
 
 const showPortDialog = ref(false)
 const showModelSelector = ref(false)
-const showNoModelDialog = ref(false)
-const pendingStart = ref(false)
 const showOCSConfig = ref(false)
 const showFolderPicker = ref(false)
 
@@ -119,11 +113,6 @@ const toggleServer = async () => {
   if (isToggling.value) return
   if (serverRunning.value) {
     await stopServer()
-    return
-  }
-  if ((!globalSelectedTextModels.value || globalSelectedTextModels.value.length === 0) && !settings.suppressNoModelWarning) {
-    pendingStart.value = true
-    showNoModelDialog.value = true
     return
   }
   await startServer()
@@ -192,34 +181,6 @@ const testOCSConnection = async () => {
     console.error('OCS连接测试错误:', error)
   }
 }
-
-const handleNoModelStillOpen = (dontRemind: boolean) => {
-  if (dontRemind) {
-    set('suppressNoModelWarning', true)
-    save()
-  }
-  showNoModelDialog.value = false
-  if (pendingStart.value) {
-    pendingStart.value = false
-    void startServer()
-  }
-}
-
-const handleNoModelSelect = (dontRemind: boolean) => {
-  if (dontRemind) {
-    set('suppressNoModelWarning', true)
-    save()
-  }
-  showNoModelDialog.value = false
-  showModelSelector.value = true
-}
-
-watch(globalSelectedTextModels, (newModels) => {
-  if (newModels && newModels.length > 0 && pendingStart.value) {
-    pendingStart.value = false
-    void startServer()
-  }
-})
 
 onMounted(() => {
   window.addEventListener('open-ocs-config', openOCSConfig)

@@ -2,7 +2,9 @@ import type { AIModel } from '../model/config'
 import { modelApi, settingsApi } from './deps'
 import { isVisionEnabled } from '../modelCapabilities'
 import { findQuestionImageMatches } from '../../utils/question/questionImage'
-import { agreedAnswer, validateAnswer, reviewDecision, resolveArbitration, serializeAnswer } from '../../utils/answerDecision'
+import { agreedAnswer, validateAnswer, reviewDecision, serializeAnswer } from '../../utils/answerDecision'
+import { buildAnswerJudgePrompt } from '../../utils/answer/answerPrompt'
+import { runAnswerArbitration } from './answerArbitration'
 import { answerDeadlines, searchSessions, requestQuestionContexts } from './runtime'
 import { getRequestAnswerContext } from './backend'
 
@@ -11,6 +13,7 @@ import {
   createCancelledRequestError,
   formatModelCallError,
   isAbortLikeError,
+  LOCAL_QUESTION_BANK_MISS_MESSAGE,
   MODEL_REQUEST_CANCELLED_MESSAGE,
 } from './errors'
 import {
@@ -130,10 +133,8 @@ export const callModelAPI = async (requestId: string, query: string) => {
   const budget = settings.search.mode === 'off' ? (settings.modelResponseTimeout * (1 + settings.modelRetryCount) + 60) : settings.search.timeoutSeconds
   if (!answerDeadlines.has(requestId)) answerDeadlines.set(requestId, Date.now() + budget * 1000)
   searchSessions.delete(requestId)
-  console.log('开始调用模型API:', { requestId, query })
   // 允许同一 requestId 在同题判断后再次发送最终答题结果
   finalModelResponseState.delete(requestId)
-  void sendModelProgressToBackend(requestId, 'dispatch')
 
   try {
     // 只有文本模型参与基础输出；视觉模型仅在 query 包含图片时才加入
@@ -146,7 +147,7 @@ export const callModelAPI = async (requestId: string, query: string) => {
 
     if (selectedModels.length === 0) {
       const logIndex = requestLogs.value.findIndex(log => log.id === requestId)
-      const errorText = '错误: 未选择模型'
+      const errorText = LOCAL_QUESTION_BANK_MISS_MESSAGE
       if (logIndex !== -1) {
         requestLogs.value[logIndex].modelResponse = errorText
         requestLogs.value[logIndex].isModelCalling = false
@@ -155,6 +156,8 @@ export const callModelAPI = async (requestId: string, query: string) => {
       return
     }
 
+    console.log('开始调用模型API:', { requestId, query })
+    void sendModelProgressToBackend(requestId, 'dispatch')
     const logIndex = requestLogs.value.findIndex(l => l.id === requestId)
 
     // --- 阶段 1: 基础模型调用 (Base Model Phase) ---
@@ -282,13 +285,15 @@ export const callModelAPI = async (requestId: string, query: string) => {
       : getRequestAnswerContext(requestId, query)
     const successful = results.filter(r => r.success)
     let decision = agreedAnswer(successful.map(r => r.response), context)
+    const session = searchSessions.get(requestId)
+    if (session?.evidenceQuery && !session.answeredWithEvidence) decision = null
     if (!decision && successful.length) {
       const judges = globalSelectedSummaryModels.value.length
         ? globalSelectedSummaryModels.value : [selectedModels[0]]
-      const judged: string[] = []
-      const judgeErrors: string[] = []
-      for (const judge of judges) {
-        if (isRequestCancelled(requestId)) return
+      const candidates = successful.map(r => ({ answer: r.response, validation: validateAnswer(r.response, context) }))
+      const judgeQuery = buildAnswerJudgePrompt(query, candidates)
+      decision = await runAnswerArbitration(judges, context, session, async judge => {
+        if (isRequestCancelled(requestId)) return null
         const summaryKey = 'summary:' + judge.id
         const log = requestLogs.value.find(l => l.id === requestId)
         log?.multiModelResponses?.push({
@@ -296,26 +301,22 @@ export const callModelAPI = async (requestId: string, query: string) => {
           platformName: platforms.value.find(p => p.id === judge.platformId)?.displayName || '',
           response: '', isLoading: true,
         })
-        const candidates = successful.map(r => ({ answer: r.response, validation: validateAnswer(r.response, context) }))
-        const judgeQuery = query + '\n\n【待核对回答，仅作参考】\n' + JSON.stringify(candidates)
-          + '\n请独立复核题干原文、全部选项与证据，不要自行补充或替换题干中的限定条件。不要拼接答案，不要按模型顺序选择。'
-          + '仅在证据足够且有充分把握时输出唯一答案 JSON；允许明确回答不确定，判断题也不必勉强二选一。'
-          + '不确定候选仅供参考，不是已确认答案。证据不足、题意有歧义或分歧未解决时，输出 {"answer":"不确定","needs_review":true,"reason":"具体疑点及需要人工核查的内容"}。'
         try {
-          judged.push(await callModelWithStreaming(judge, judgeQuery, requestId,
+          const response = await callModelWithStreaming(judge, judgeQuery, requestId,
             content => updateMultiModelStreamingResponse(requestId, summaryKey, content),
-            reasoning => updateMultiModelStreamingReasoning(requestId, summaryKey, reasoning)))
+            reasoning => updateMultiModelStreamingReasoning(requestId, summaryKey, reasoning))
+          return { response }
         } catch (error) {
-          if (isRequestCancelled(requestId)) return
+          if (isRequestCancelled(requestId)) return null
           const reason = '裁决失败: ' + judge.displayName + ': ' + formatModelCallError(error)
-          judgeErrors.push(reason)
           updateMultiModelStreamingResponse(requestId, summaryKey, reason)
+          return { error: reason }
         } finally {
           const entry = log?.multiModelResponses?.find(r => r.modelId === summaryKey)
           if (entry) entry.isLoading = false
         }
-      }
-      decision = resolveArbitration(judged, context, judgeErrors)
+      })
+      if (!decision) return
     }
     if (!decision) decision = reviewDecision('所有模型调用失败，需人工核查' + (results.length
       ? '：' + results.map(result => result.model.displayName + ': ' + result.response).join('；') : ''))

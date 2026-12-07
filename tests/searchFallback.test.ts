@@ -16,13 +16,34 @@ const tool = (query: string) => ({ role: 'assistant', content: '', tool_calls: [
   id: 'call-' + query, type: 'function', function: { name: 'web_search', arguments: JSON.stringify({ query }) },
 }] })
 const evidence = () => Response.json({ results: [{ url: SOURCE_URL, title: 'Fixture', content: SUMMARY }] })
+const textTool = (query: string, name = 'search') => [
+  '<｜DSML｜calls>',
+  `<｜DSML｜invoke name="${name}">`,
+  `<｜DSML｜parameter name="query" string="true">${query}</｜DSML｜parameter>`,
+  '</｜DSML｜invoke>',
+  '</｜DSML｜calls>',
+].join('\n')
+
+const streamResponse = (message: { content?: string; tool_calls?: unknown[] }) => {
+  const contentDeltas = (message.content?.match(/[\s\S]{1,7}/g) || []).map(content => ({ content }))
+  const deltas = message.tool_calls ? [{ tool_calls: message.tool_calls }, ...contentDeltas] : contentDeltas
+  const events = [
+    ...deltas.map(delta => ({ choices: [{ index: 0, delta, finish_reason: null }] })),
+    { choices: [{ index: 0, delta: {}, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }] },
+  ]
+  return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n', {
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
 
 const harness = (options: {
   search: (query: string, count: number) => Response | Promise<Response>
   reply: (body: any, count: number) => any
   settings?: Partial<SearchSettings>
+  stream?: boolean
 }) => {
   const calls: string[] = [], messages: any[] = []
+  const contentUpdates: string[] = []
   let searches = 0
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -33,7 +54,8 @@ const harness = (options: {
     if (url === CHAT_URL) {
       const body = JSON.parse(String(init?.body))
       messages.push(body)
-      return Response.json({ choices: [{ message: options.reply(body, messages.length) }] })
+      const message = options.reply(body, messages.length)
+      return body.stream ? streamResponse(message) : Response.json({ choices: [{ message }] })
     }
     throw new Error('unexpected fixture URL: ' + url)
   }) as typeof fetch
@@ -45,11 +67,12 @@ const harness = (options: {
   const process = new Function(buildPresetProcessModelJsCode({ protocol: 'openai-chat', modelId: 'deepseek-v4.1-flash' })
     + '\nreturn processModel;')()
   const run = (abortSignal = signal()) => runModel({
-    input: { messages: [{ role: 'user', content: 'original question' }], stream: false },
+    input: { messages: [{ role: 'user', content: 'original question' }], stream: options.stream ?? false },
     config: { baseUrl: MODEL_BASE, model: 'deepseek-v4.1-flash', protocol: 'openai-chat' },
     process, fetcher, signal: abortSignal, search: session, searchQuery: 'original question',
+    onContent: text => contentUpdates.push(text),
   })
-  return { calls, messages, session, run }
+  return { calls, contentUpdates, messages, session, run }
 }
 
 describe('普通模型通过原协议函数工具恢复检索', () => {
@@ -136,5 +159,98 @@ describe('普通模型通过原协议函数工具恢复检索', () => {
     abort.abort(new Error('fixture cancelled'))
     await expect(h.run(abort.signal)).rejects.toThrow('fixture cancelled')
     expect(h.calls).toHaveLength(0)
+  })
+})
+
+describe('DeepSeek 正文搜索调用', () => {
+  const query = '真空光速 299792458'
+
+  for (const stream of [false, true]) test(`完整 DSML 搜索回传工具结果后作答（stream=${stream}）`, async () => {
+    const h = harness({
+      stream,
+      search: evidence,
+      reply: (_body, count) => ({ content: count === 1 ? textTool(query) : ANSWER }),
+    })
+
+    expect(await h.run()).toBe(ANSWER)
+    expect(h.calls.map(url => new URL(url).pathname)).toEqual(['/v1/chat/completions', '/search', '/v1/chat/completions'])
+    expect(new URL(h.calls[1]).searchParams.get('q')).toBe(query)
+    const [request, result] = h.messages[1].messages.slice(-2)
+    expect(request.role).toBe('assistant')
+    expect(request.content).not.toContain('DSML')
+    expect(request.tool_calls).toHaveLength(1)
+    const [call] = request.tool_calls
+    expect(call.id).toEqual(expect.any(String))
+    expect(call.id.length).toBeGreaterThan(0)
+    expect(call.type).toBe('function')
+    expect(call.function.name).toBe('web_search')
+    expect(JSON.parse(call.function.arguments)).toEqual({ query })
+    expect(result).toMatchObject({ role: 'tool', tool_call_id: call.id })
+    expect(JSON.parse(result.content).sources[0]).toMatchObject({ url: SOURCE_URL, snippet: SUMMARY })
+    expect(h.session.searchBudgetUsed).toBe(1)
+    expect(h.session.trace.state).toBe('complete')
+    expect(h.contentUpdates.at(-1)).toBe(ANSWER)
+    expect(h.contentUpdates.every(text => ANSWER.startsWith(text))).toBe(true)
+  })
+
+  test('标准 tool_calls 优先，正文中相同调用不再回传一次', async () => {
+    const standard = tool(query)
+    const h = harness({
+      search: evidence,
+      reply: (_body, count) => count === 1 ? { ...standard, content: textTool(query) } : { content: ANSWER },
+    })
+
+    expect(await h.run()).toBe(ANSWER)
+    expect(h.calls.map(url => new URL(url).pathname)).toEqual(['/v1/chat/completions', '/search', '/v1/chat/completions'])
+    const [request, result] = h.messages[1].messages.slice(-2)
+    expect(request.tool_calls).toEqual(standard.tool_calls)
+    expect(result).toMatchObject({ role: 'tool', tool_call_id: standard.tool_calls[0].id })
+    expect(h.messages[1].messages.filter((message: { role: string }) => message.role === 'tool')).toHaveLength(1)
+  })
+
+  for (const [label, content] of [
+    ['答案字段包含标记', JSON.stringify({ answer: textTool(query), needs_review: false })],
+    ['完整 JSON 答案后带标记', `${ANSWER}\n${textTool(query)}`],
+    ['引号内的示例', `“${textTool(query)}”`],
+    ['代码围栏内的示例', `\`\`\`xml\n${textTool(query)}\n\`\`\``],
+  ]) test(`${label}不触发搜索`, async () => {
+    const h = harness({ search: evidence, reply: () => ({ content }) })
+
+    expect(await h.run()).toBe(content)
+    expect(h.calls).toEqual([CHAT_URL])
+    expect(h.session.searchBudgetUsed).toBe(0)
+  })
+
+  for (const content of [textTool(query).replace('\n</｜DSML｜calls>', ''), textTool(query, 'read_page'),
+    '<tool_uses><tool_use><tool_name>web_search</tool_name><parameters><query>无效</query></tool_use></tool_use></tool_uses>',
+  ]) test(`独立但无效的工具信封交给复核，不执行参数：${content.slice(0, 16)}`, async () => {
+    const h = harness({ search: evidence, reply: () => ({ content }), stream: true })
+    expect(JSON.parse(await h.run())).toMatchObject({ needs_review: true, reason: expect.stringContaining('未被执行') })
+    expect(h.calls).toEqual([CHAT_URL])
+    expect(h.session.searchBudgetUsed).toBe(0)
+    expect(h.contentUpdates.some(update => update.includes('<'))).toBe(false)
+  })
+
+  test('搜索关闭时不执行正文调用', async () => {
+    const h = harness({ settings: { mode: 'off' }, search: evidence, reply: () => ({ content: textTool(query) }) })
+
+    await h.run().catch(() => undefined)
+    expect(h.calls).toEqual([CHAT_URL])
+    expect(h.messages[0].tools || []).toEqual([])
+    expect(h.session.searchBudgetUsed).toBe(0)
+  })
+
+  test('搜索预算用完时额外的正文调用不发起搜索请求', async () => {
+    const h = harness({
+      settings: { maxSearches: 1 },
+      search: evidence,
+      reply: (_body, count) => ({ content: count === 1 ? textTool(query) : count === 2 ? textTool('重复核对') : ANSWER }),
+    })
+
+    await h.run().catch(() => undefined)
+    expect(h.calls.slice(0, 3).map(url => new URL(url).pathname)).toEqual(['/v1/chat/completions', '/search', '/v1/chat/completions'])
+    expect(h.calls.filter(url => url.startsWith(`${SEARCH_BASE}/search?`))).toHaveLength(1)
+    expect((h.messages[1].tools || []).map((candidate: { function: { name: string } }) => candidate.function.name)).not.toContain('web_search')
+    expect(h.session.searchBudgetUsed).toBe(1)
   })
 })

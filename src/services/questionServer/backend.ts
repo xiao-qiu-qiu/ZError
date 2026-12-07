@@ -1,7 +1,7 @@
 import { databaseService } from '../app/database'
 import { normalizeAnswerJsonContent } from '../../utils/answer/answerNormalize'
 import { settingsApi } from './deps'
-import { isTimeoutLikeModelFailureText } from './errors'
+import { isTimeoutLikeModelFailureText, LOCAL_QUESTION_BANK_MISS_MESSAGE } from './errors'
 import {
   applyLocalRequestCompletion,
   clearRequestHeartbeat,
@@ -47,6 +47,12 @@ export const sendModelResponseToBackend = async (requestId: string, content: str
   // 先停心跳，避免错误宽限期内仍被 keepalive 拖住观感
   clearRequestHeartbeat(requestId)
 
+  const provisionalStatus = needsReview ? 422 : isSuccess
+    ? 200
+    : normalizedContent === LOCAL_QUESTION_BANK_MISS_MESSAGE
+      ? 404
+      : (isTimeoutLikeModelFailureText(normalizedContent) ? 408 : 500)
+
   try {
     const response = await fetch(`${serverUrl.value}/api/model/response`, {
       method: 'POST',
@@ -73,9 +79,6 @@ export const sendModelResponseToBackend = async (requestId: string, content: str
     }
 
     // 请求端可能已断开导致后端来不及推 completed；本地先收口状态，避免一直「处理中」
-    const provisionalStatus = needsReview ? 422 : isSuccess
-      ? 200
-      : (isTimeoutLikeModelFailureText(normalizedContent) ? 408 : 500)
     applyLocalRequestCompletion(
       requestId,
       provisionalStatus,
@@ -99,7 +102,7 @@ export const sendModelResponseToBackend = async (requestId: string, content: str
     // 即便上报失败，UI 也不应一直停在处理中
     applyLocalRequestCompletion(
       requestId,
-      needsReview ? 422 : isSuccess ? 200 : (isTimeoutLikeModelFailureText(normalizedContent) ? 408 : 500),
+      provisionalStatus,
       normalizedContent
     )
   }

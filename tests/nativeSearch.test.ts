@@ -38,6 +38,105 @@ const runNative = (session: SearchSession, process: (input: any) => Promise<any>
   process,
 })
 
+describe('内置搜索调用被供应商写进正文', () => {
+  const query = '首次将“参加中国共产党领导的政治协商”作为民主党派基本职能之一 文件'
+  const markup = `<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=“search”>\n<｜｜DSML｜｜ parameter name=“query” string=“true”>${query}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>`
+  const answer = '{"answer":"已核对"}'
+
+  test('自动模式在同一供应商重试，只统计真实事件', async () => {
+    const session = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    let turns = 0
+    expect(await runNative(session, async input => {
+      if (++turns === 1) return { content: markup }
+      expect(turns).toBe(2)
+      expect(input.tools).toEqual([{ type: 'web_search' }])
+      expect(input.tool_choice).toBe('required')
+      expect(input.messages.at(-1).content).toContain(query)
+      expect(JSON.stringify(input.messages)).not.toContain('DSML')
+      expect(session.searchBudgetUsed).toBe(0)
+      return { content: answer, search_items: [nativeEvent('actual-search', [source('https://example.org/result')])] }
+    })).toBe(answer)
+    expect(session.trace.searches).toBe(1)
+    expect(session.trace.state).toBe('complete')
+  })
+
+  for (const retry of [markup, answer]) test(`重试${retry === markup ? '仍为调用文本' : '有答案但没有来源'}时给出具体复核理由`, async () => {
+    const session = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    let turns = 0
+    const result = await runNative(session, async () => ({ content: ++turns === 1 ? markup : retry }))
+    expect(turns).toBe(2)
+    expect(JSON.parse(result)).toMatchObject({ needs_review: true, reason: expect.stringContaining('内置搜索') })
+    expect(session.trace.state).toBe('unavailable')
+    expect(session.trace.searches).toBe(0)
+  })
+
+  test('返回了真实事件和来源但缺答案时，不把该模型记为不支持搜索', async () => {
+    const session = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    let turns = 0
+    const result = await runNative(session, async () => ({ content: markup,
+      search_items: ++turns === 1 ? [] : [nativeEvent('actual', [source('https://example.org/archive')])],
+    }), { id: 'original' })
+    expect(JSON.parse(result)).toMatchObject({ needs_review: true, reason: expect.stringContaining('最终答案') })
+    expect(session.nativeSearchFailures.size).toBe(0)
+    expect(session.trace.searches).toBe(1)
+  })
+
+  test('同供应商重试又返回损坏的信封，记录缺证原因但不执行其中的参数', async () => {
+    const session = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    let turns = 0
+    const review = await runNative(session, async input => {
+      if (++turns === 1) return { content: '<tool_search><query>博物馆协会</query></tool_search>' }
+      expect(input.tool_choice).toBe('required')
+      return { content: '<tool_call>{"name":"web_search","arguments":{"query":"其他内容"}}' }
+    }, { id: 'original' })
+    expect(JSON.parse(review).needs_review).toBe(true)
+    expect(turns).toBe(2)
+    expect(session.evidenceQuery).toBe('博物馆协会')
+    expect(session.nativeSearchFailures.has('original')).toBe(true)
+    expect(session.trace).toMatchObject({ recovery: 'native-bing', searches: 0, sources: [] })
+  })
+
+  test('畸形原生调用只用原题重试，随后没有真实来源仍拒绝把裸答案标为确定', async () => {
+    const session = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    let turns = 0
+    const review = await runModel({
+      input: { messages: [{ role: 'user', content: 'original topic' }] }, config: { id: 'same' },
+      search: session, nativeSearch: true, signal: signal(), fetcher: fixtureFetch, searchQuery: 'original topic',
+      process: async input => {
+        if (++turns === 1) return { content: '<tool_uses><tool_use><query>not-for-replay</query></tool_uses>' }
+        expect(JSON.stringify(input.messages)).not.toContain('not-for-replay')
+        expect(input.tool_choice).toBe('required')
+        return { content: answer }
+      },
+    })
+    expect(JSON.parse(review).needs_review).toBe(true)
+    expect(turns).toBe(2)
+    expect(session.evidenceQuery).toBe('original topic')
+    expect(session.nativeSearchFailures.has('same')).toBe(true)
+    expect(session.trace.recovery).toBe('native-bing')
+  })
+
+  test('同题裁决继承查证要求，单凭模型改口不能将待复核升为正式答案', async () => {
+    const session = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    let turns = 0
+    const first = await runNative(session, async () => ({ content: ++turns === 1 ? markup : answer }))
+    expect(JSON.parse(first).needs_review).toBe(true)
+    const judge = await runNative(session, async input => {
+      expect(input.tool_choice).toBe('required')
+      return { content: answer }
+    })
+    expect(JSON.parse(judge)).toMatchObject({ needs_review: true, reason: expect.stringContaining('来源') })
+    expect(session.trace.searches).toBe(0)
+    expect(await runNative(session, async () => ({ content: answer,
+      search_items: [nativeEvent('judge-search', [source('https://example.org/record')])] }))).toBe(answer)
+    const other = new SearchSession(settings({ mode: 'auto' }), fixtureFetch)
+    expect(await runNative(other, async input => {
+      expect(input.tool_choice).toBe('auto')
+      return { content: answer }
+    })).toBe(answer)
+  })
+})
+
 describe('native search evidence', () => {
   test('merges duplicate URLs without degrading title or snippet', () => {
     const session = new SearchSession(settings(), fixtureFetch)

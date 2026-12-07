@@ -7,7 +7,7 @@ use crate::database::{
     get_username as db_get_username,
     load_persisted_request_logs as db_load_request_logs,
 };
-use crate::logger::RequestLog;
+use crate::logger::{RequestLog, RequestLogger};
 use crate::types::ServerState;
 use base64::{engine::general_purpose, Engine as _};
 use calamine::{open_workbook_auto, DataType, Reader};
@@ -962,18 +962,70 @@ pub fn file_exists(path: String) -> bool {
 
 #[tauri::command]
 pub async fn get_request_logs(state: State<'_, ServerState>) -> Result<Vec<RequestLog>, String> {
-    match db_load_request_logs(Some(state.logger.max_logs())) {
-        Ok(logs) => Ok(logs),
-        Err(error) => {
-            println!("⚠️ 从SQLite读取请求日志失败，回退内存日志: {}", error);
-            let mut logs = state.logger.get_logs();
-            logs.reverse();
-            if logs.is_empty() {
-                Err(error)
-            } else {
-                Ok(logs)
-            }
+    collect_request_logs(&state.logger, db_load_request_logs)
+}
+
+fn collect_request_logs(
+    logger: &RequestLogger,
+    load_legacy_logs: impl FnOnce(Option<usize>) -> Result<Vec<RequestLog>, String>,
+) -> Result<Vec<RequestLog>, String> {
+    let mut logs = logger.get_logs();
+    logs.reverse();
+
+    let remaining = logger.max_logs().saturating_sub(logs.len());
+    if remaining > 0 {
+        match load_legacy_logs(Some(remaining)) {
+            Ok(legacy_logs) => logs.extend(legacy_logs),
+            Err(error) if logs.is_empty() => return Err(error),
+            Err(error) => eprintln!("⚠️ 从 SQLite 读取旧版请求日志失败: {}", error),
         }
+    }
+    Ok(logs)
+}
+
+#[cfg(test)]
+mod request_log_tests {
+    use super::*;
+
+    fn complete_request(logger: &RequestLogger, id: &str) {
+        logger.log_request_complete(
+            id.into(),
+            "GET".into(),
+            "/query".into(),
+            200,
+            10,
+            Some("recorded response".into()),
+        );
+    }
+
+    #[test]
+    fn empty_legacy_table_keeps_current_request_details() {
+        let logger = RequestLogger::new(3);
+        complete_request(&logger, "first");
+        complete_request(&logger, "second");
+
+        let logs = collect_request_logs(&logger, |limit| {
+            assert_eq!(limit, Some(1));
+            Ok(vec![])
+        })
+        .unwrap();
+
+        assert_eq!(logs[0].id, "second");
+        assert_eq!(logs[0].response_body.as_deref(), Some("recorded response"));
+        assert_eq!(logs[1].id, "first");
+    }
+
+    #[test]
+    fn legacy_logs_supplement_current_requests() {
+        let current = RequestLogger::new(2);
+        let legacy = RequestLogger::new(1);
+        complete_request(&legacy, "legacy");
+        complete_request(&current, "current");
+
+        let logs = collect_request_logs(&current, |_| Ok(legacy.get_logs())).unwrap();
+
+        assert_eq!(logs[0].id, "current");
+        assert_eq!(logs[1].id, "legacy");
     }
 }
 

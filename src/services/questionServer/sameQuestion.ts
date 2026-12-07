@@ -1,4 +1,5 @@
 import { modelApi } from './deps'
+import { isVisionEnabled } from '../modelCapabilities'
 import { sendModelResponseToBackend } from './backend'
 import {
   callModelWithStreaming,
@@ -11,11 +12,13 @@ import {
   updateMultiModelStreamingResponse,
 } from './runtime'
 import type { SameQuestionCheckPayload } from './types'
+import { LOCAL_QUESTION_BANK_MISS_MESSAGE } from './errors'
 
 const {
   platforms,
   selectedTextModel: globalSelectedTextModel,
   selectedTextModels: globalSelectedTextModels,
+  selectedVisionModel: globalSelectedVisionModel,
 } = modelApi
 
 export const buildSameQuestionCheckPrompt = (payload: SameQuestionCheckPayload): string => {
@@ -74,8 +77,12 @@ export const handleSameQuestionCheckRequest = async (requestId: string, payloadJ
 
   const model = globalSelectedTextModels.value[0] || globalSelectedTextModel.value
   if (!model) {
-    console.warn('同题判断：未选择文本模型，回落为不同题')
-    await sendModelResponseToBackend(requestId, JSON.stringify({ same: false }), true)
+    if (isVisionEnabled(globalSelectedVisionModel.value)) {
+      // 视觉模型可在下一阶段回答含图题，跳过文本判重即可。
+      await sendModelResponseToBackend(requestId, JSON.stringify({ same: false }), true)
+      return
+    }
+    await sendModelResponseToBackend(requestId, LOCAL_QUESTION_BANK_MISS_MESSAGE, false)
     return
   }
 

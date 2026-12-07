@@ -64,7 +64,7 @@
                 <span>{{ log ? log.path : '' }}</span>
               </div>
               <div class="detail-item">
-                <label>状态码:</label>
+                <label>HTTP 状态码:</label>
                 <span v-if="log && log.status"
                   :class="['status-text', getStatusClass(log.status)]">{{ log.status }}</span>
                 <span v-else class="status-text pending">处理中...</span>
@@ -119,11 +119,21 @@
 
           <!-- 模型响应部分 -->
           <div v-if="activeTab === 'modelResponse'" class="detail-section">
-            <div v-if="!log.isModelCalling && reviewReason" class="review-result" role="status">
-              <strong>不确定 · 待人工核查</strong>
-              <p>{{ reviewReason }}</p>
-            </div>
-            <SearchEvidence :trace="log.searchTrace || readSearchEvidence(log.responseBody)" />
+            <section v-if="requestResult" class="request-result" :class="`is-${requestResult.kind}`" role="status">
+              <div class="request-result-header">
+                <strong>最终结果</strong>
+                <span>{{ requestResult.label }}</span>
+              </div>
+              <p v-if="requestResult.detail">{{ requestResult.detail }}</p>
+              <div v-if="canEnableNativeBing" class="request-recovery">
+                <p id="native-bing-recovery-hint">内置搜索失败时会把检索词发给 Bing；启用后请重试原题。</p>
+                <button type="button" aria-describedby="native-bing-recovery-hint" @click="enableNativeBing">
+                  后续搜题允许 Bing 兜底
+                </button>
+              </div>
+              <p v-if="nativeBingFeedbackText" class="request-recovery-feedback">{{ nativeBingFeedbackText }}</p>
+            </section>
+            <SearchEvidence :trace="searchTrace" :finished="!!requestResult && requestResult.kind !== 'unrecorded'" />
 
             <!-- ===== URL 题目视觉分析视图 ===== -->
             <template v-if="log && log.urlQuestion">
@@ -179,13 +189,13 @@
               <!-- 横向模型选择器 -->
               <div class="multi-model-tabs">
                 <button v-for="mr in log.multiModelResponses" :key="mr.modelId" class="multi-model-tab" :class="{
-                  active: activeModelTab === mr.modelId,
+                  active: activeModel?.modelId === mr.modelId,
                   loading: mr.isLoading,
-                  summary: mr.modelName.startsWith('总结:'),
+                  summary: isArbitrationOutput(mr),
                   failed: !mr.isLoading && isModelResponseErrorText(mr.response)
                 }" @click="activeModelTab = mr.modelId">
                   <div v-if="mr.isLoading" class="loading-spinner-sm"></div>
-                  <svg v-else-if="mr.modelName.startsWith('总结:')" width="12" height="12" viewBox="0 0 1024 1024"
+                  <svg v-else-if="isArbitrationOutput(mr)" width="12" height="12" viewBox="0 0 1024 1024"
                     xmlns="http://www.w3.org/2000/svg">
                     <path
                       d="M303.146667 375.04A128.042667 128.042667 0 0 0 426.666667 469.333333h170.666666a213.418667 213.418667 0 0 1 210.218667 176.896A128.042667 128.042667 0 0 1 768 896a128 128 0 0 1-47.146667-247.04A128.042667 128.042667 0 0 0 597.333333 554.666667h-170.666666a212.394667 212.394667 0 0 1-128-42.666667v135.253333a128.042667 128.042667 0 1 1-85.333334 0V376.746667a128.042667 128.042667 0 1 1 89.813334-1.706667zM256 298.666667a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z m0 512a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z m512 0a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z"
@@ -200,16 +210,16 @@
               <!-- 当前选中模型的响应内容 -->
               <template v-for="mr in log.multiModelResponses" :key="mr.modelId">
                 <div
-                  v-if="activeModelTab === mr.modelId || (!activeModelTab && log.multiModelResponses[0].modelId === mr.modelId)"
+                  v-if="activeModel?.modelId === mr.modelId"
                   class="model-response-card"
                   :class="{
                     'is-loading': mr.isLoading,
-                    'is-summary': mr.modelName.startsWith('总结:'),
-                    'is-failed': !mr.isLoading && isModelResponseErrorText(mr.response)
+                    'is-summary': isArbitrationOutput(mr),
+                    'is-failed': modelBadge.kind === 'failed'
                   }">
                   <div class="model-response-card-header">
                     <div class="model-response-card-title">
-                      <div v-if="mr.modelName.startsWith('总结:')" class="summary-result-icon" title="最终总结答案">
+                      <div v-if="isArbitrationOutput(mr)" class="summary-result-icon" aria-hidden="true">
                         <svg width="14" height="14" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
                           <path
                             d="M303.146667 375.04A128.042667 128.042667 0 0 0 426.666667 469.333333h170.666666a213.418667 213.418667 0 0 1 210.218667 176.896A128.042667 128.042667 0 0 1 768 896a128 128 0 0 1-47.146667-247.04A128.042667 128.042667 0 0 0 597.333333 554.666667h-170.666666a212.394667 212.394667 0 0 1-128-42.666667v135.253333a128.042667 128.042667 0 1 1-85.333334 0V376.746667a128.042667 128.042667 0 1 1 89.813334-1.706667zM256 298.666667a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z m0 512a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z m512 0a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z"
@@ -221,15 +231,16 @@
                       <span class="card-model-name">{{ mr.modelName }}</span>
 
                       <span class="card-platform-name">{{ mr.platformName }}</span>
-                      <span v-if="mr.modelName.startsWith('总结:')" class="summary-tag">最终答案</span>
+                      <span v-if="isArbitrationOutput(mr)" class="summary-tag">裁决输出</span>
+                      <span v-else class="model-output-tag">模型输出</span>
                     </div>
-                    <div v-if="mr.isLoading" class="card-loading-badge">
+                    <div v-if="modelBadge.kind === 'loading'" class="card-loading-badge">
                       <div class="loading-spinner-sm"></div>
-                      <span>响应中</span>
+                      <span>{{ modelBadge.label }}</span>
                     </div>
-                    <div v-else-if="isModelResponseErrorText(mr.response)" class="card-failed-badge">✗ 失败</div>
-                    <div v-else-if="getModelReviewReason(mr.response)" class="card-review-badge">? 不确定</div>
-                    <div v-else class="card-done-badge">✓ 完成</div>
+                    <div v-else :class="`card-${modelBadge.kind}-badge`" :title="modelBadge.detail">
+                      {{ modelBadge.label }}
+                    </div>
                   </div>
                   <div class="model-response-card-body">
                     <div v-if="mr.reasoningContent || mr.streamingReasoning || mr.response" class="content-stack-wrapper">
@@ -257,15 +268,15 @@
                 class="model-response-card"
                 :class="{
                   'is-loading': !!log.isModelCalling,
-                  'is-summary': !!(log.modelInfo && log.modelInfo.modelName.startsWith('总结:')),
-                  'is-failed': !log.isModelCalling && isModelResponseErrorText(log.modelResponse)
+                  'is-summary': !!log.modelInfo && isArbitrationOutput(log.modelInfo),
+                  'is-failed': modelBadge.kind === 'failed'
                 }">
                 <div class="model-response-card-header">
                   <div class="model-response-card-title">
                     <div
-                      v-if="log.modelInfo && log.modelInfo.modelName.startsWith('总结:')"
+                      v-if="log.modelInfo && isArbitrationOutput(log.modelInfo)"
                       class="summary-result-icon"
-                      title="最终总结答案">
+                      aria-hidden="true">
                       <svg width="14" height="14" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
                         <path
                           d="M303.146667 375.04A128.042667 128.042667 0 0 0 426.666667 469.333333h170.666666a213.418667 213.418667 0 0 1 210.218667 176.896A128.042667 128.042667 0 0 1 768 896a128 128 0 0 1-47.146667-247.04A128.042667 128.042667 0 0 0 597.333333 554.666667h-170.666666a212.394667 212.394667 0 0 1-128-42.666667v135.253333a128.042667 128.042667 0 1 1-85.333334 0V376.746667a128.042667 128.042667 0 1 1 89.813334-1.706667zM256 298.666667a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z m0 512a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z m512 0a42.666667 42.666667 0 1 0 0-85.333334 42.666667 42.666667 0 0 0 0 85.333334z"
@@ -276,16 +287,17 @@
                     <span class="card-model-name">{{ log.modelInfo?.modelName || 'AI 模型响应' }}</span>
                     <span v-if="log.modelInfo?.platformName" class="card-platform-name">{{ log.modelInfo.platformName }}</span>
                     <span
-                      v-if="log.modelInfo && log.modelInfo.modelName.startsWith('总结:')"
-                      class="summary-tag">最终答案</span>
+                      v-if="log.modelInfo && isArbitrationOutput(log.modelInfo)"
+                      class="summary-tag">裁决输出</span>
+                    <span v-else class="model-output-tag">模型输出</span>
                   </div>
-                  <div v-if="log.isModelCalling" class="card-loading-badge">
+                  <div v-if="modelBadge.kind === 'loading'" class="card-loading-badge">
                     <div class="loading-spinner-sm"></div>
-                    <span>响应中</span>
+                    <span>{{ modelBadge.label }}</span>
                   </div>
-                  <div v-else-if="isModelResponseErrorText(log.modelResponse)" class="card-failed-badge">✗ 失败</div>
-                  <div v-else-if="getModelReviewReason(log.modelResponse)" class="card-review-badge">? 不确定</div>
-                  <div v-else class="card-done-badge">✓ 完成</div>
+                  <div v-else :class="`card-${modelBadge.kind}-badge`" :title="modelBadge.detail">
+                    {{ modelBadge.label }}
+                  </div>
                 </div>
                 <div class="model-response-card-body">
                   <div v-if="log.reasoningContent || log.streamingReasoning || log.modelResponse" class="content-stack-wrapper">
@@ -303,7 +315,7 @@
                 </div>
 
               </div>
-              <div v-else class="no-data">
+              <div v-else-if="!requestResult" class="no-data">
                 <span class="no-data-text">
                   <span v-if="log && !log.status">等待AI模型响应...</span>
                   <span v-else>暂无AI模型响应数据</span>
@@ -327,14 +339,18 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AIOutputRender from '../../components/agent/AIOutputRender.vue'
 import SearchEvidence from '../../components/SearchEvidence.vue'
-import { readSearchEvidence } from '../../services/questionServer/runtime'
 import { useCustomScrollbar } from '../../composables/useCustomScrollbar'
+import { useSettings } from '../../services/app/settings'
 import JsonCodeViewer from './JsonCodeViewer.vue'
 import {
+  canEnableNativeBingRecovery,
   formatJSON,
   formatTime,
   getStatusClass,
-  getModelReviewReason,
+  getModelOutputBadge,
+  getRequestResult,
+  getRequestSearchTrace,
+  isArbitrationOutput,
   isModelResponseErrorText,
 } from './requestLogDisplay'
 import type { RequestLog } from './types'
@@ -344,14 +360,35 @@ const props = defineProps<{
   slideIn: boolean
 }>()
 
-const reviewReason = computed(() => {
-  const reason = getModelReviewReason(props.log.modelResponse)
-  if (reason) return reason
-  try {
-    const message = JSON.parse(props.log.responseBody || '{}').message
-    return props.log.status === 422 && typeof message === 'string' ? message.replace(/^答案待复核[:：]\s*/, '') : ''
-  } catch { return '' }
+const requestResult = computed(() => getRequestResult(props.log))
+const searchTrace = computed(() => getRequestSearchTrace(props.log.responseBody) || props.log.searchTrace)
+const { settings, set, save } = useSettings()
+const canEnableNativeBing = computed(() => canEnableNativeBingRecovery(props.log.status, searchTrace.value, settings.search))
+const nativeBingFeedback = ref<{ requestId: string; status: 'saving' | 'saved' | 'error' }>()
+const nativeBingFeedbackText = computed(() => {
+  const feedback = nativeBingFeedback.value
+  if (feedback?.requestId !== props.log.id) return ''
+  if (feedback.status === 'saving') return '正在保存联网设置…'
+  if (feedback.status === 'error') return '保存联网设置失败，请重试。'
+  return '已允许 Bing 兜底，请重试原题。'
 })
+
+const enableNativeBing = async () => {
+  if (!canEnableNativeBing.value || nativeBingFeedback.value?.status === 'saving') return
+  const requestId = props.log.id
+  nativeBingFeedback.value = { requestId, status: 'saving' }
+  try {
+    set('search', { ...settings.search, provider: 'native-bing' })
+    await save()
+    nativeBingFeedback.value = { requestId, status: 'saved' }
+  } catch {
+    if (settings.search.provider === 'native-bing') {
+      set('search', { ...settings.search, provider: 'native' })
+      await save().catch(() => {})
+    }
+    nativeBingFeedback.value = { requestId, status: 'error' }
+  }
+}
 
 defineEmits<{
   close: []
@@ -360,6 +397,15 @@ defineEmits<{
 
 const activeTab = ref('basic')
 const activeModelTab = ref(props.log.multiModelResponses?.[0]?.modelId || '')
+const activeModel = computed(() => {
+  const models = props.log.multiModelResponses
+  return models?.find(entry => entry.modelId === activeModelTab.value) ?? models?.[0]
+})
+const modelBadge = computed(() => {
+  const log = props.log
+  const model = activeModel.value
+  return getModelOutputBadge(model?.response ?? log.modelResponse, model?.isLoading ?? log.isModelCalling, log)
+})
 const overlayWidth = ref(600)
 const isResizing = ref(false)
 
@@ -373,13 +419,6 @@ watch(() => props.log.id, (id) => {
   activeModelTab.value = props.log.multiModelResponses?.[0]?.modelId || ''
   void id
 })
-
-watch(
-  () => props.log.multiModelResponses?.[0]?.modelId,
-  (modelId) => {
-    if (modelId && !activeModelTab.value) activeModelTab.value = modelId
-  },
-)
 
 const bindScroll = async () => {
   await nextTick()
@@ -959,6 +998,12 @@ body.resizing {
   white-space: nowrap;
 }
 
+.model-output-tag {
+  color: var(--model-response-card-muted-text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .model-response-card-header {
   display: flex;
   align-items: center;
@@ -1018,25 +1063,52 @@ body.resizing {
   white-space: nowrap;
 }
 
-.card-review-badge {
+.card-review-badge,
+.card-unanswered-badge {
   color: var(--model-response-card-summary-tag-text);
   font-size: 12px;
   font-weight: 600;
+  flex-shrink: 0;
   white-space: nowrap;
 }
 
-.review-result {
+.request-result {
   margin: 12px 0;
   padding: 12px 16px;
-  border: 1px solid #c58a344d;
+  border: 1px solid var(--border-color);
   border-radius: 12px;
-  background: #c58a3410;
+  background: var(--bg-secondary);
   color: var(--text-primary);
   font-size: 13px;
 }
 
-.review-result strong { color: var(--model-response-card-summary-tag-text); }
-.review-result p { margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+.request-result-header { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.request-result-header span { color: var(--text-tertiary); font-size: 12px; }
+.request-result.is-returned .request-result-header span { color: var(--text-primary); }
+.request-result.is-review { border-color: #c58a344d; background: #c58a3410; }
+.request-result.is-review .request-result-header span { color: var(--model-response-card-summary-tag-text); }
+.request-result p { margin: 6px 0 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.request-recovery p,
+.request-recovery-feedback {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.request-recovery button {
+  margin-top: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.request-recovery button:hover {
+  border-color: var(--request-details-tab-active);
+}
 
 .model-response-card.is-failed {
   box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.28);

@@ -364,6 +364,9 @@ const handleFolderSelect = (folderId: number, folderName: string) => {
       showImportDialog.value = false;
       
       // 发出全局事件，通知其他组件刷新数据
+      window.dispatchEvent(new CustomEvent('questions-imported', {
+        detail: { folderId: selectedImportFolderId.value },
+      }));
       try {
         const { emit } = await import('@tauri-apps/api/event');
         await emit('refresh-data');

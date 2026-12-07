@@ -1,4 +1,5 @@
 export const MODEL_REQUEST_CANCELLED_MESSAGE = '服务已停止，已取消所有模型请求'
+export const LOCAL_QUESTION_BANK_MISS_MESSAGE = '错误: 本地题库未命中，且未选择答题模型'
 
 export const createCancelledRequestError = (message = MODEL_REQUEST_CANCELLED_MESSAGE) => {
   const error = new Error(message)

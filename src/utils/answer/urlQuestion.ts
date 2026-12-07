@@ -1,3 +1,5 @@
+import { ANSWER_EVIDENCE_RULES, ANSWER_REVIEW_JSON } from './answerPrompt'
+
 export type UrlQuestionMode = 'open' | 'single' | 'multiple' | 'judgement'
 
 const LETTER_LABEL = /^\s*([A-Za-z])[\.、．]\s*(.*)$/
@@ -280,5 +282,14 @@ export const buildUrlQuestionPromptParts = (
     answerRule = `- 填空/简答/解答题：直接写完整答案内容，如 ANSWER: 42\n- 不要编造 A/B/C 选项编号；不要把补充材料当成选项列表`
   }
 
-  return { optionsText, answerRule, typeHint }
+  return {
+    optionsText,
+    answerRule: [
+      ANSWER_EVIDENCE_RULES,
+      '有充分把握时按以下题型规则给出答案：',
+      answerRule,
+      '证据不足、所需图片缺失或看不清、题意有歧义或矛盾未解决时，只输出 ' + ANSWER_REVIEW_JSON + '，不要附加 ANSWER 行。',
+    ].join('\n'),
+    typeHint,
+  }
 }
