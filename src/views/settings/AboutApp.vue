@@ -11,12 +11,6 @@
           <p class="app-version">版本 {{ currentVersion }}</p>
           <p class="app-description">支持OCS的AI题库</p>
         </div>
-        <div class="app-actions">
-          <span v-if="updateStatus" class="update-status" :class="updateStatusType">{{ updateStatus }}</span>
-          <button class="link-btn" :disabled="isCheckingUpdate" @click="checkForUpdatesManually">
-            {{ isCheckingUpdate ? '检查中...' : '检查更新' }}
-          </button>
-        </div>
       </div>
     </div>
 
@@ -200,7 +194,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 type CSSProperties = Record<string, string>
 import { environmentDetector } from '../../services/app/environmentDetector'
-import { useAppUpdate } from '../../composables/useAppUpdate'
+import { version as currentVersion } from '../../../src-tauri/tauri.conf.json'
 
 
 interface HeatmapRenderCell {
@@ -229,16 +223,6 @@ const debugInfo = ref({
   environmentType: 'browser' as 'tauri' | 'browser',
   availableApis: [] as string[]
 })
-
-const {
-  updateInfo,
-  currentVersion,
-  checkForUpdates,
-} = useAppUpdate()
-
-const isCheckingUpdate = ref(false)
-const updateStatus = ref('')
-const updateStatusType = ref<'success' | 'error' | ''>('')
 
 const isLoadingRequestStats = ref(false)
 const requestStatsError = ref('')
@@ -692,36 +676,6 @@ const formatDateLabel = (dateKey: string) => {
 }
 
 
-const checkForUpdatesManually = async () => {
-  if (isCheckingUpdate.value) {
-    return
-  }
-
-  isCheckingUpdate.value = true
-  updateStatus.value = ''
-  updateStatusType.value = ''
-
-  try {
-    // 走统一更新流：弹窗 + 顶部进度条 + 自动下载
-    await checkForUpdates({ forceDialog: true })
-
-    if (updateInfo.value?.version) {
-      updateStatus.value = `发现新版本 ${updateInfo.value.version}`
-      updateStatusType.value = 'success'
-      return
-    }
-
-    updateStatus.value = '当前已是最新版本'
-    updateStatusType.value = 'success'
-  } catch (error) {
-    console.error('手动检查更新失败:', error)
-    updateStatus.value = '检查更新失败，请稍后重试'
-    updateStatusType.value = 'error'
-  } finally {
-    isCheckingUpdate.value = false
-  }
-}
-
 const openDebugPanel = async () => {
   try {
     if (environmentDetector.isTauriEnvironment()) {
@@ -813,29 +767,6 @@ const openDebugPanel = async () => {
   flex-direction: column;
   gap: 2px;
   flex: 1;
-}
-
-.app-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
-.update-status {
-  font-size: 11px;
-  line-height: 1.4;
-  text-align: right;
-}
-
-.update-status.success {
-  color: var(--color-success, #16a34a);
-}
-
-.update-status.error {
-  color: var(--color-danger, #dc2626);
 }
 
 .app-name {
@@ -1404,7 +1335,6 @@ const openDebugPanel = async () => {
     align-items: flex-start;
   }
 
-  .app-actions,
   .setting-control,
   .request-record-side {
     width: 100%;

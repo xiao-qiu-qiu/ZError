@@ -56,10 +56,8 @@
       :can-set-as-save-folder="Boolean(props.showSetSaveFolderAction && contextMenu.node && isLeafFolder(contextMenu.node) && contextMenu.node.id !== '0')"
       :is-current-save-folder="Boolean(contextMenu.node && props.highlightFolderId === contextMenu.node.id)"
       :is-virtual-node="Boolean(contextMenu.node?.isVirtual)"
-      :can-organize="Boolean(props.showOrganizeAction && contextMenu.node && !contextMenu.node.isVirtual && contextMenu.node.id !== '0')"
       @new-folder="handleNewFolder"
       @set-save-folder="handleSetSaveFolder"
-      @organize="handleOrganizeFolder"
       @rename="handleRename"
       @clear-questions="handleClearQuestions"
       @delete="handleDelete"
@@ -96,7 +94,6 @@ const props = defineProps<{
   highlightFolderId?: string | null
   selectionMode?: 'all' | 'leaf-only'
   showSetSaveFolderAction?: boolean
-  showOrganizeAction?: boolean
 }>();
 import ContextMenu from './ContextMenu.vue';
 import ClearFolderQuestionsConfirmDialog from './ClearFolderQuestionsConfirmDialog.vue';
@@ -123,7 +120,6 @@ const emit = defineEmits<{
   'context-menu': [{ node: TreeNode; x: number; y: number }];
   'expand-folder': [id: string]
   'set-save-folder': [folderId: number, folderName: string, folderPath: string]
-  'organize-folder': [folderId: number, folderName: string]
   'questions-cleared': [folderId: number]
 }>();
 
@@ -453,20 +449,6 @@ const handleContextMenu = (data: { node: TreeNode; x: number; y: number }) => {
   contextMenu.x = data.x;
   contextMenu.y = data.y;
   contextMenu.visible = true;
-};
-
-const handleOrganizeFolder = () => {
-  if (!contextMenu.node || contextMenu.node.isVirtual || contextMenu.node.id === '0') {
-    hideContextMenu();
-    return;
-  }
-  const folderId = parseInt(contextMenu.node.id, 10);
-  if (!Number.isFinite(folderId) || folderId < 0) {
-    hideContextMenu();
-    return;
-  }
-  emit('organize-folder', folderId, contextMenu.node.name);
-  hideContextMenu();
 };
 
 const handleSetSaveFolder = async () => {

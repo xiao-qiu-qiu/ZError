@@ -44,16 +44,14 @@
             </svg>
           </div>
           <div 
-            ref="importButtonRef"
             class="import-icon-button" 
-            :class="{ 'active': importMenuOpen }"
             role="button" 
             tabindex="0" 
             aria-label="导入"
             title="导入"
-            @click="toggleImportMenu"
-            @keydown.enter.prevent="toggleImportMenu"
-            @keydown.space.prevent="toggleImportMenu"
+            @click="importSoftwareExportedFile"
+            @keydown.enter.prevent="importSoftwareExportedFile"
+            @keydown.space.prevent="importSoftwareExportedFile"
           >
             <svg class="import-icon" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="16" height="16">
               <path fill="currentColor"
@@ -216,16 +214,6 @@
                     </template>
                   </template>
                 </div>
-                <div v-if="knowledgeFor(question.id).length" class="knowledge-tags">
-                  <button
-                    v-for="link in knowledgeFor(question.id)"
-                    :key="link.node_id"
-                    class="knowledge-tag"
-                    type="button"
-                    :title="`${link.subject_name} · ${link.node_name}`"
-                    @click.stop="openKnowledge(link)"
-                  >{{ link.node_name }}</button>
-                </div>
               </td>
               <td class="col-options">
                 <div class="cell-question">
@@ -280,15 +268,6 @@
   </div>
 
   <UnifiedContextMenu
-    :visible="importMenuOpen"
-    :x="importMenuPos.x"
-    :y="importMenuPos.y"
-    :menu-items="importMenuItems"
-    exclusive-key="question-import-menu"
-    @item-click="handleImportMenuClick"
-    @close="importMenuOpen = false"
-  />
-  <UnifiedContextMenu
     :visible="exportMenuOpen"
     :x="exportMenuPos.x"
     :y="exportMenuPos.y"
@@ -314,14 +293,6 @@
     @cancel="cancelBatchDeleteQuestions"
   />
 
-  <FolderPickerDialog
-    :visible="agentImportPickerVisible"
-    :initial-folder-id="agentImportInitialFolderId"
-    selection-mode="all"
-    @cancel="cancelAgentImportFolder"
-    @confirm="confirmAgentImportFolder"
-  />
-
   <!-- 题目编辑器 -->
   <QuestionEditor :visible="showAddQuestionModal" :selected-folder-id="selectedFolderId" @close="hideAddQuestionDialog"
     @submit="handleQuestionSubmit" />
@@ -329,8 +300,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
-import { databaseService, type AIResponse, type QuestionKnowledgeLink } from '../../services/app/database';
-import { openKnowledgeInStudy } from '../../services/study/questionKnowledge';
+import { databaseService, type AIResponse } from '../../services/app/database';
 import { isTauriEnvironment } from '../../services/app/environmentDetector';
 import { invoke } from '@tauri-apps/api/core';
 import { save, open } from '@tauri-apps/plugin-dialog';
@@ -345,11 +315,7 @@ import QuestionBatchDeleteConfirmDialog from './QuestionBatchDeleteConfirmDialog
 import QuestionEditor from './QuestionEditor.vue';
 import QuestionDetail from './QuestionDetail.vue';
 import UnifiedContextMenu, { type MenuItem } from '../../components/ui/UnifiedContextMenu.vue';
-import FolderPickerDialog from '../../components/ui/FolderPickerDialog.vue';
 import { claimExclusiveMenu } from '../../composables/useExclusiveMenu';
-import { startFileImportChat } from '../../services/agent/chat';
-import { modelConfigManager } from '../../services/model/config';
-import { settingsManager } from '../../services/app/settings';
 import {
   normalizeMetric,
   type QuestionMetricValue,
@@ -374,7 +340,6 @@ const emit = defineEmits<{
 }>();
 
 const questions = ref<AIResponse[]>([]);
-const knowledgeByQuestion = ref<Record<number, QuestionKnowledgeLink[]>>({});
 const loading = ref(false);
 const hasLoaded = ref(false);
 const listTransitionName = ref('list-fade');
@@ -387,34 +352,6 @@ const folderPath = ref<{ id: number, name: string }[]>([]);
 watch(folderPath, (path) => {
   emit('folder-path-change', path)
 }, { deep: true })
-
-const knowledgeFor = (id: number) => knowledgeByQuestion.value[id] || []
-
-const openKnowledge = (link: QuestionKnowledgeLink) => {
-  openKnowledgeInStudy(link)
-}
-
-const loadKnowledgeLinks = async (items: AIResponse[]) => {
-  const ids = items.map((item) => item.id)
-  if (!ids.length) {
-    knowledgeByQuestion.value = {}
-    return
-  }
-  try {
-    const links = await databaseService.listQuestionKnowledge(ids)
-    const map: Record<number, QuestionKnowledgeLink[]> = {}
-    for (const link of links) {
-      (map[link.question_id] ||= []).push(link)
-    }
-    knowledgeByQuestion.value = map
-  } catch {
-    knowledgeByQuestion.value = {}
-  }
-}
-
-watch(questions, (items) => {
-  void loadKnowledgeLinks(items)
-})
 
 // 在切换顶层 tab 时，收起题目详情面板
 watch(() => props.collapseTrigger, () => {
@@ -454,17 +391,9 @@ const overlayWidth = ref(400); // 默认宽度400px
 const startX = ref(0);
 const startWidth = ref(0);
 
-const importButtonRef = ref<HTMLElement | null>(null);
 const exportButtonRef = ref<HTMLElement | null>(null);
-const importMenuOpen = ref(false);
 const exportMenuOpen = ref(false);
-const importMenuPos = ref({ x: 0, y: 0 });
 const exportMenuPos = ref({ x: 0, y: 0 });
-
-const importMenuItems: MenuItem[] = [
-  { id: 'import-zerror', label: '导入ZError导出的文件', action: 'import-zerror' },
-  { id: 'import-other', label: '其他文件（AI 识别）', action: 'import-other' },
-];
 
 const exportMenuItems: MenuItem[] = [
   { id: 'csv', label: '导出为 .csv', action: 'csv' },
@@ -483,80 +412,9 @@ const placeDropdownMenu = (el: HTMLElement | null, width = 196) => {
   };
 };
 
-const toggleImportMenu = () => {
-  if (importMenuOpen.value) {
-    importMenuOpen.value = false;
-    return;
-  }
-  importMenuPos.value = placeDropdownMenu(importButtonRef.value, 232);
-  importMenuOpen.value = true;
-};
-
-const handleImportMenuClick = (item: MenuItem) => {
-  importMenuOpen.value = false;
-  if (item.action === 'import-zerror') {
-    importSoftwareExportedFile();
-  } else if (item.action === 'import-other') {
-    importOtherFileWithAgent();
-  }
-};
-const agentImportPickerVisible = ref(false);
-const pendingAgentImportPath = ref<string | null>(null);
-const agentImportInitialFolderId = computed(() => {
-  const selected = parseFolderId(props.selectedFolderId || '');
-  if (selected !== null && selected >= 0) return selected;
-  return settingsManager.get('questionSaveFolderId') ?? 0;
-});
-
-const importOtherFileWithAgent = async () => {
-  if (!isTauriEnvironment()) {
-    alert('此功能仅在 Tauri 应用中可用');
-    return;
-  }
-
-  if (!modelConfigManager.getSelectedTextModel() && !modelConfigManager.getSelectedModel()) {
-    alert('请先在设置里选择一个文本模型，再使用 AI 识别导入');
-    return;
-  }
-
-  try {
-    const selected = await open({
-      title: '选择要识别的文件',
-      multiple: false,
-      directory: false,
-      filters: [{
-        name: '题目文件',
-        extensions: ['txt', 'md', 'csv', 'xlsx', 'xls', 'docx', 'doc', 'pdf'],
-      }],
-    });
-
-    if (!selected) return;
-    pendingAgentImportPath.value = Array.isArray(selected) ? selected[0] : selected;
-    agentImportPickerVisible.value = true;
-  } catch (error) {
-    console.error('选择文件失败:', error);
-  }
-};
-
-const cancelAgentImportFolder = () => {
-  agentImportPickerVisible.value = false;
-  pendingAgentImportPath.value = null;
-};
-
-const confirmAgentImportFolder = (folderId: number, folderName: string, folderPath: string) => {
-  const filePath = pendingAgentImportPath.value;
-  agentImportPickerVisible.value = false;
-  pendingAgentImportPath.value = null;
-  if (!filePath) return;
-
-  void startFileImportChat({ filePath, folderId, folderName, folderPath });
-  window.dispatchEvent(new CustomEvent('navigate-tab', { detail: 'agent' }));
-};
-
 const importSoftwareExportedFile = async () => {
   if (!isTauriEnvironment()) {
     alert('此功能仅在 Tauri 应用中可用');
-    importMenuOpen.value = false;
     return;
   }
 
@@ -591,8 +449,6 @@ const importSoftwareExportedFile = async () => {
   } catch (e) {
     console.error('打开文件失败:', e);
   }
-  
-  importMenuOpen.value = false;
 };
 
 
@@ -1707,9 +1563,6 @@ const handleClickOutside = (event: MouseEvent) => {
   if (contextMenu.value.visible) {
     hideContextMenu();
   }
-  if (importMenuOpen.value && !target.closest('.import-icon-button')) {
-    importMenuOpen.value = false;
-  }
   if (exportMenuOpen.value && !target.closest('.export-icon-button')) {
     exportMenuOpen.value = false;
   }
@@ -1754,18 +1607,12 @@ const handleQuestionSubmit = async (questionData: any) => {
 };
 
 // 生命周期钩子
-const onKnowledgeUpdated = () => {
-  void loadKnowledgeLinks(questions.value)
-}
-
 onMounted(() => {
   document.addEventListener('click', handleClickOutside);
-  window.addEventListener('question-knowledge-updated', onKnowledgeUpdated)
 });
 
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside);
-  window.removeEventListener('question-knowledge-updated', onKnowledgeUpdated)
 });
 </script>
 
@@ -2081,7 +1928,6 @@ onUnmounted(() => {
 }
 
 .import-icon-button:hover,
-.import-icon-button.active,
 .refresh-icon-button:hover {
   background: var(--hover-bg);
 }
@@ -2100,11 +1946,6 @@ onUnmounted(() => {
   border-radius: 4px;
   white-space: nowrap;
   z-index: 1000;
-}
-
-/* 当菜单打开时，隐藏 tooltip */
-.import-icon-button.active::after {
-  display: none;
 }
 
 .export-icon-button {
@@ -2422,32 +2263,6 @@ onUnmounted(() => {
 .cell-question span,
 .cell-answer span {
   display: inline;
-}
-
-.knowledge-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.knowledge-tag {
-  max-width: 100%;
-  overflow: hidden;
-  padding: 1px 7px;
-  border: none;
-  border-radius: 999px;
-  background: color-mix(in srgb, #2F6F78 12%, transparent);
-  color: #2F6F78;
-  font-size: 11px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.knowledge-tag:hover {
-  background: color-mix(in srgb, #2F6F78 20%, transparent);
 }
 
 .list-image {

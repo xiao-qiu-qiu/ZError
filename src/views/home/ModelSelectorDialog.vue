@@ -74,10 +74,9 @@ interface Props {
   selectedTextModelIds: string[]
   selectedVisionModelId: string | null
   selectedSummaryModelIds: string[]
-  selectedAgentModelId?: string | null
   availableModels: AIModel[]
   platforms: AIPlatform[]
-  forceCategory?: 'text' | 'vision' | 'summary' | 'agent'
+  forceCategory?: 'text' | 'vision' | 'summary'
 }
 
 const props = defineProps<Props>()
@@ -111,12 +110,11 @@ const getModelIcon = (model: AIModel): string => {
 }
 
 const searchQuery = ref('')
-const selectedCategory = ref<'text' | 'vision' | 'summary' | 'agent'>(props.forceCategory || 'text')
+const selectedCategory = ref<'text' | 'vision' | 'summary'>(props.forceCategory || 'text')
 
 const forceCategoryTitle = computed(() => {
   if (props.forceCategory === 'vision') return '选择视觉模型'
   if (props.forceCategory === 'summary') return '选择总结模型'
-  if (props.forceCategory === 'agent') return '选择 agent 模型'
   return '选择文本模型'
 })
 
@@ -130,7 +128,6 @@ const isModelSelected = (model: AIModel) => {
   if (selectedCategory.value === 'text') return props.selectedTextModelIds.includes(model.id)
   if (selectedCategory.value === 'vision') return props.selectedVisionModelId === model.id
   if (selectedCategory.value === 'summary') return props.selectedSummaryModelIds.includes(model.id)
-  if (selectedCategory.value === 'agent') return props.selectedAgentModelId === model.id
   return false
 }
 
@@ -166,7 +163,7 @@ const selectModel = (model: AIModel) => {
   if (isVisionUnavailable(model)) return
   emit('modelSelected', {
     ...model,
-    category: selectedCategory.value === 'agent' ? model.category : selectedCategory.value,
+    category: selectedCategory.value,
   })
 }
 

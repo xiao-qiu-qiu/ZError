@@ -149,12 +149,9 @@ npm run tauri:build:win
 
 ## 8. 客户端行为
 
-1. 启动读 `https://webapi.zaizhexue.top/latest_version.json`
-2. 有合法 `platforms` → Tauri 原地更新 → 提示重启
-3. 否则用 `downloadUrl*` 按 Win/Mac 下载安装包
-4. 「一周后提醒」只抑制弹窗
+本分支已移除启动时的更新检查、手动检查入口和更新提示。下载、安装、签名及打包代码和配置继续保留，以上发版流程仍可使用。
 
-相关代码：`src/services/versionCheck.ts`、`src/services/modelConfig.ts`、`src/composables/useAppUpdate.ts`
+保留的更新支持代码：`src/services/app/versionCheck.ts`、`src/services/app/updateDownload.ts`、`src/composables/useAppUpdate.ts`。
 
 ---
 

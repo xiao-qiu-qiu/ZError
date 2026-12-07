@@ -23,7 +23,6 @@ interface Props {
   canSetAsSaveFolder?: boolean;
   isCurrentSaveFolder?: boolean;
   isVirtualNode?: boolean;
-  canOrganize?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -31,7 +30,6 @@ const props = defineProps<Props>();
 const emit = defineEmits<{
   'new-folder': [];
   'set-save-folder': [];
-  'organize': [];
   'rename': [];
   'delete': [];
   'clear-questions': [];
@@ -62,18 +60,6 @@ const menuItems = computed(() => {
       id: 'new-folder',
       label: '新建文件夹',
       action: 'new-folder',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      }
-    });
-  }
-
-  if (props.canOrganize && !props.isDefaultFolder) {
-    items.push({
-      id: 'organize',
-      label: '整理',
-      action: 'organize',
       icon: {
         type: 'emoji' as const,
         content: ''
@@ -149,9 +135,6 @@ const handleItemClick = (item: any) => {
       break;
     case 'set-save-folder':
       emit('set-save-folder');
-      break;
-    case 'organize':
-      emit('organize');
       break;
     case 'rename':
       emit('rename');

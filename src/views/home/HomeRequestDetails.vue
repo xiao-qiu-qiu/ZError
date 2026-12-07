@@ -337,7 +337,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import AIOutputRender from '../../components/agent/AIOutputRender.vue'
+import AIOutputRender from '../../components/AIOutputRender.vue'
 import SearchEvidence from '../../components/SearchEvidence.vue'
 import { useCustomScrollbar } from '../../composables/useCustomScrollbar'
 import { useSettings } from '../../services/app/settings'

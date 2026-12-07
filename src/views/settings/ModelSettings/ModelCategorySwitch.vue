@@ -33,10 +33,9 @@ export default {
         { value: 'text', label: '文本' },
         { value: 'vision', label: '视觉' }
       ];
-      const withSummary = this.showSummary
+      return this.showSummary
         ? [...baseOptions, { value: 'summary', label: '总结' }]
         : baseOptions;
-      return [...withSummary, { value: 'agent', label: 'agent' }];
     },
     selectedIndex() {
       return this.options.findIndex(o => o.value === this.selectedOption);

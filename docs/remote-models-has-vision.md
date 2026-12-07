@@ -18,7 +18,6 @@ https://webapi.zaizhexue.top/live/models.json
 |-----------------|------------------|
 | 文本 | 全部 |
 | 总结 | 全部 |
-| agent | 全部 |
 | 视觉 | 仅 `hasVision === true` |
 
 本地自定义模型也是同一套规则。远程模型的视觉开关由管理员下发，用户不能在客户端改。
@@ -181,7 +180,7 @@ https://webapi.zaizhexue.top/live/models.json
 1. 有视觉的模型：`hasVision: true`（过渡期再加 `category: "vision"`）。
 2. 纯文本模型：`hasVision: false` 或省略。
 3. 没有重复的「同 id 一条 text、一条 vision」。
-4. 客户端同步后：文本 / 总结 / agent 能看到全部；视觉列表只有带视觉能力的。
+4. 客户端同步后：文本 / 总结能看到全部；视觉列表只有带视觉能力的。
 5. 远程模型点「查看」时，视觉开关是管理员下发的，本地改不了。
 
 相关客户端代码：`src/services/modelConfig.ts` 里的 `resolveRemoteHasVision`。

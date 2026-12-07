@@ -4,8 +4,6 @@ import FileTree from "./questions/FileTree.vue";
 import QuestionList from "./questions/QuestionList.vue";
 import type { AIResponse } from "../services/app/database";
 import { useSettingsManager } from "../composables/useSettingsManager";
-import { startFolderOrganizeChat } from "../services/agent/chat";
-import { modelConfigManager } from "../services/model/config";
 
 // 接收来自顶层 App 的折叠触发器，用于在切换 tab 时收起题目详情
 const props = defineProps<{
@@ -254,15 +252,6 @@ const handleRefresh = () => {
   }
 };
 
-const handleOrganizeFolder = (folderId: number, folderName: string) => {
-  if (!modelConfigManager.getSelectedAgentModel() && !modelConfigManager.getSelectedTextModel()) {
-    alert('请先在模型设置的 agent 里选择一个模型');
-    return;
-  }
-  window.dispatchEvent(new CustomEvent('navigate-tab', { detail: 'agent' }));
-  void startFolderOrganizeChat({ folderId, folderName });
-};
-
 const handleSetSaveFolder = async (folderId: number, folderName: string, folderPath: string) => {
   try {
     setSetting('questionSaveDir', folderPath || folderName);
@@ -370,11 +359,9 @@ onUnmounted(() => {
         :current-folder-path="selectedFolderPath"
         :highlight-folder-id="currentSaveFolderId"
         :show-set-save-folder-action="true"
-        :show-organize-action="true"
         @folder-select="handleFolderSelect" 
         @expand-folder="handleExpandFolder"
         @set-save-folder="handleSetSaveFolder"
-        @organize-folder="handleOrganizeFolder"
         @questions-cleared="handleQuestionsCleared"
       />
       <div

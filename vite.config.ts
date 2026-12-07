@@ -1,73 +1,17 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { resolve } from 'path';
-import { appendFileSync, mkdirSync, writeFileSync } from 'fs';
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
-const agentDebugLogPlugin = (): Plugin => ({
-  name: 'agent-debug-log',
-  configureServer(server) {
-    const dir = resolve(__dirname, 'logs', 'agent-chat')
-    server.middlewares.use('/__agent-debug-log', (req, res, next) => {
-      if (req.method !== 'POST') {
-        next()
-        return
-      }
-      const chunks: Buffer[] = []
-      req.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
-      req.on('end', () => {
-        try {
-          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
-            file?: string
-            entry?: Record<string, unknown>
-            replace?: boolean
-            ext?: string
-            text?: string
-          }
-          const ext = body.ext === 'md' ? 'md' : body.ext === 'html' ? 'html' : body.ext === 'json' ? 'json' : 'txt'
-          const rawFile = String(body.file || 'session')
-          const dumpRel = rawFile.startsWith('chaoxing-parse/')
-            ? rawFile.replace(/\.\./g, '').replace(/[^a-zA-Z0-9/._-]+/g, '_').slice(0, 180)
-            : ''
-          if (dumpRel) {
-            const dest = resolve(__dirname, 'logs', `${dumpRel}.${ext}`)
-            mkdirSync(resolve(dest, '..'), { recursive: true })
-            writeFileSync(dest, typeof body.text === 'string' ? body.text : '')
-            res.statusCode = 204
-            res.end()
-            return
-          }
-          const file = rawFile.replace(/[^\w.-]+/g, '_').slice(0, 80)
-          mkdirSync(dir, { recursive: true })
-          if (body.replace && typeof body.text === 'string') {
-            writeFileSync(resolve(dir, `${file}.${ext === 'md' ? 'md' : 'txt'}`), body.text)
-          } else {
-            appendFileSync(
-              resolve(dir, `${file}.jsonl`),
-              `${JSON.stringify({ ts: new Date().toISOString(), ...body.entry })}\n`,
-            )
-          }
-          res.statusCode = 204
-          res.end()
-        } catch (error) {
-          res.statusCode = 400
-          res.end(error instanceof Error ? error.message : String(error))
-        }
-      })
-    })
-  },
-})
-
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
-  plugins: [vue(), agentDebugLogPlugin()],
+  plugins: [vue()],
   
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),
-      '@terrastruct/d2': resolve(__dirname, 'node_modules/@terrastruct/d2/dist/browser/index.js'),
     },
   },
 
@@ -92,9 +36,6 @@ export default defineConfig(async () => ({
   
   // 确保 src/assets 中的文件被处理
   assetsInclude: ['**/*.png', '**/*.jpg', '**/*.jpeg', '**/*.gif', '**/*.svg', '**/*.webp', '**/*.wasm'],
-  optimizeDeps: {
-    exclude: ['@terrastruct/d2'],
-  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

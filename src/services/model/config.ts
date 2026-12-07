@@ -98,7 +98,6 @@ export interface ModelSettings {
   selectedSummaryModel: string | null // 选中的总结模型（向后兼容，等于 selectedSummaryModels[0] 或 null）
   selectedSummaryModels: string[]     // 选中的总结模型列表（最多5个）
   selectedVisionModel: string | null  // 选中的视觉模型
-  selectedAgentModel: string | null   // agent 使用的模型（文本或视觉）
   platforms: AIPlatform[]
   globalSettings: {
     timeout: number
@@ -483,7 +482,6 @@ const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   selectedSummaryModel: null,
   selectedSummaryModels: [],
   selectedVisionModel: null,
-  selectedAgentModel: null,
   platforms: [],
   globalSettings: {
     timeout: 30000,
@@ -615,10 +613,6 @@ class ModelConfigManager {
     this.settings.selectedVisionModel = this.settings.selectedVisionModel && visionModelIds.has(this.settings.selectedVisionModel)
       ? this.settings.selectedVisionModel
       : null
-    const agentModelIds = new Set(enabledModels.map((model) => model.id))
-    this.settings.selectedAgentModel = this.settings.selectedAgentModel && agentModelIds.has(this.settings.selectedAgentModel)
-      ? this.settings.selectedAgentModel
-      : null
   }
 
   private clearSelectedModelsForPlatform(platformId: string): void {
@@ -639,9 +633,6 @@ class ModelConfigManager {
 
     if (this.settings.selectedVisionModel && platformModelIds.has(this.settings.selectedVisionModel)) {
       this.settings.selectedVisionModel = null
-    }
-    if (this.settings.selectedAgentModel && platformModelIds.has(this.settings.selectedAgentModel)) {
-      this.settings.selectedAgentModel = null
     }
   }
 
@@ -927,9 +918,6 @@ class ModelConfigManager {
     if (this.settings.selectedVisionModel === modelId) {
       this.settings.selectedVisionModel = findReplacement(true)?.id || null
     }
-    if (this.settings.selectedAgentModel === modelId) {
-      this.settings.selectedAgentModel = findReplacement()?.id || null
-    }
   }
 
   /**
@@ -1205,28 +1193,6 @@ class ModelConfigManager {
     return this.settings.selectedVisionModel === modelId
   }
 
-  getSelectedAgentModel(): AIModel | null {
-    if (!this.settings.selectedAgentModel) return null
-    const allModels = this.settings.platforms.flatMap((platform) => platform.models)
-    return allModels.find((model) => model.id === this.settings.selectedAgentModel) || null
-  }
-
-  setSelectedAgentModel(modelId: string | null): void {
-    this.settings.selectedAgentModel = modelId
-  }
-
-  toggleSelectedAgentModel(modelId: string): void {
-    if (this.settings.selectedAgentModel === modelId) {
-      this.settings.selectedAgentModel = null
-    } else {
-      this.settings.selectedAgentModel = modelId
-    }
-  }
-
-  isAgentModelSelected(modelId: string): boolean {
-    return this.settings.selectedAgentModel === modelId
-  }
-
   /**
    * 设置选中的模型（兼容旧接口，设置文本模型）
    */
@@ -1298,9 +1264,6 @@ class ModelConfigManager {
     }
     if (this.settings.selectedVisionModel && duplicatedModelIds.has(this.settings.selectedVisionModel)) {
       this.settings.selectedVisionModel = null
-    }
-    if (this.settings.selectedAgentModel && duplicatedModelIds.has(this.settings.selectedAgentModel)) {
-      this.settings.selectedAgentModel = null
     }
 
     this.normalizeSelectedModels()
@@ -1448,7 +1411,6 @@ export function useModelConfig() {
     selectedSummaryModel: computed(() => modelConfigManager.getSelectedSummaryModel()),
     selectedSummaryModels: computed(() => modelConfigManager.getSelectedSummaryModels()),
     selectedVisionModel: computed(() => modelConfigManager.getSelectedVisionModel()),
-    selectedAgentModel: computed(() => modelConfigManager.getSelectedAgentModel()),
     availableModels: computed(() => modelConfigManager.getAvailableModels()),
 
     // 方法
@@ -1456,15 +1418,12 @@ export function useModelConfig() {
     setSelectedTextModel: modelConfigManager.setSelectedTextModel.bind(modelConfigManager),
     setSelectedSummaryModel: modelConfigManager.setSelectedSummaryModel.bind(modelConfigManager),
     setSelectedVisionModel: modelConfigManager.setSelectedVisionModel.bind(modelConfigManager),
-    setSelectedAgentModel: modelConfigManager.setSelectedAgentModel.bind(modelConfigManager),
     toggleSelectedTextModel: modelConfigManager.toggleSelectedTextModel.bind(modelConfigManager),
     toggleSelectedSummaryModel: modelConfigManager.toggleSelectedSummaryModel.bind(modelConfigManager),
     toggleSelectedVisionModel: modelConfigManager.toggleSelectedVisionModel.bind(modelConfigManager),
-    toggleSelectedAgentModel: modelConfigManager.toggleSelectedAgentModel.bind(modelConfigManager),
     isTextModelSelected: modelConfigManager.isTextModelSelected.bind(modelConfigManager),
     isSummaryModelSelected: modelConfigManager.isSummaryModelSelected.bind(modelConfigManager),
     isVisionModelSelected: modelConfigManager.isVisionModelSelected.bind(modelConfigManager),
-    isAgentModelSelected: modelConfigManager.isAgentModelSelected.bind(modelConfigManager),
     addPlatform: modelConfigManager.addPlatform.bind(modelConfigManager),
     updatePlatform: modelConfigManager.updatePlatform.bind(modelConfigManager),
     removePlatform: modelConfigManager.removePlatform.bind(modelConfigManager),

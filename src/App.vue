@@ -3,22 +3,14 @@ import { ref, onMounted, onUnmounted, computed } from "vue";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import AppHeader from "./views/AppHeader.vue";
 import Sidebar from "./views/Sidebar.vue";
-import UpdateDialog from "./components/ui/UpdateDialog.vue";
 import Home from "./views/Home.vue";
 import Settings from "./views/Settings.vue";
 import QuestionBank from "./views/QuestionBank.vue";
-import CampusBank from "./views/CampusBank.vue";
-import Study from "./views/Study.vue";
-import Browser from "./views/Browser.vue";
-import Agent from "./views/Agent.vue";
-import LoginDialog from "./components/ui/LoginDialog.vue";
-import { restoreAuthSession } from "./services/app/auth";
 import FileTree from "./views/questions/FileTree.vue";
 import { databaseService } from "./services/app/database";
 import { parseDifficulty, parseImportance, parseMastery } from "./utils/question/questionMetrics";
 import { initializationService } from "./services/app/initialization";
 import { initGlobalTheme } from "./composables/useTheme";
-import { useAppUpdate } from "./composables/useAppUpdate";
 import { useExclusiveMenu } from "./composables/useExclusiveMenu";
 
 // 当前活跃的页面
@@ -27,29 +19,6 @@ const activeTab = ref('home');
 const collapseTrigger = ref(0);
 const questionBankFocusFolderId = ref<number | null>(null);
 const questionBankFocusRequestKey = ref(0);
-const loginDialogVisible = ref(false);
-
-const openLoginDialog = () => {
-  loginDialogVisible.value = true
-}
-
-const closeLoginDialog = () => {
-  loginDialogVisible.value = false
-}
-
-const {
-  showUpdateDialog,
-  updateInfo,
-  currentVersion,
-  downloadFileName,
-  downloadUrl,
-  nativeUpdater,
-  checkForUpdates,
-  closeDialog: handleUpdateDialogClose,
-  handleDialogDownload,
-  handleLater,
-  handleWeekLater,
-} = useAppUpdate();
 
 const pinAppViewport = () => {
   if (document.documentElement.scrollTop) document.documentElement.scrollTop = 0
@@ -63,8 +32,6 @@ const pinAppViewport = () => {
 
 // 暴露到全局 window，供开发者控制台调试
 onMounted(() => {
-  document.querySelectorAll('.assistant-text style, .agent-html style, .agent-html-preview style')
-    .forEach((el) => el.remove())
   pinAppViewport()
   document.addEventListener('scroll', pinAppViewport, true)
 
@@ -84,9 +51,7 @@ const handleNavigateTab = (event: Event) => {
 }
 
 const handleNavigate = (tab: string) => {
-  if (tab === 'import-tasks') {
-    tab = 'agent'
-  }
+  if (!['home', 'questions', 'settings'].includes(tab)) return
   // 仅在实际切换到不同 tab 时触发折叠
   if (activeTab.value !== tab) {
     activeTab.value = tab;
@@ -405,7 +370,6 @@ onMounted(async () => {
   }
   (window as any).__appImportDialogReady = true;
   window.addEventListener('navigate-tab', handleNavigateTab as EventListener)
-  window.addEventListener('open-login', openLoginDialog)
   document.addEventListener('contextmenu', handleGlobalContextMenu, true)
   document.addEventListener('mousedown', handleGlobalPointerDown, true)
   document.addEventListener('keydown', handleGlobalKeydown, true)
@@ -419,12 +383,8 @@ onMounted(async () => {
     console.log('开始应用初始化...');
     await initGlobalTheme();
     console.log('主题系统初始化完成');
-    const authRestore = restoreAuthSession();
     await initializationService.initialize();
     console.log('应用初始化完成');
-    await authRestore;
-
-    await checkForUpdates();
   } catch (error) {
     console.error('应用初始化失败:', error);
   }
@@ -432,7 +392,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('navigate-tab', handleNavigateTab as EventListener)
-  window.removeEventListener('open-login', openLoginDialog)
   document.removeEventListener('contextmenu', handleGlobalContextMenu, true)
   document.removeEventListener('mousedown', handleGlobalPointerDown, true)
   document.removeEventListener('keydown', handleGlobalKeydown, true)
@@ -448,7 +407,7 @@ onUnmounted(() => {
 <template>
   <div class="app-container">
     <!-- 自定义Header -->
-    <AppHeader :active-tab="activeTab" @guide-to="handleGuideAction" @navigate="handleNavigate" />
+    <AppHeader :active-tab="activeTab" @guide-to="handleGuideAction" />
 
     
     <!-- 主要内容区域 -->
@@ -470,47 +429,12 @@ onUnmounted(() => {
           />
         </div>
 
-        <div v-show="activeTab === 'campus'" class="content-view">
-          <CampusBank />
-        </div>
-
-        <div v-show="activeTab === 'study'" class="content-view">
-          <Study />
-        </div>
-
-        <div v-show="activeTab === 'browser'" class="content-view is-fixed">
-          <Browser :active="activeTab === 'browser'" />
-        </div>
-
-        <div v-show="activeTab === 'agent' || activeTab === 'import-tasks'" class="content-view">
-          <Agent @open-folder="handleOpenQuestionFolder" />
-        </div>
-
         <div v-show="activeTab === 'settings'" class="content-view">
           <Settings @open-question-folder="handleOpenQuestionFolder" />
         </div>
       </div>
     </div>
     
-    <LoginDialog
-      :visible="loginDialogVisible"
-      @close="closeLoginDialog"
-      @success="closeLoginDialog"
-    />
-
-    <!-- 版本更新对话框 -->
-    <UpdateDialog
-      :visible="showUpdateDialog"
-      :version-info="updateInfo"
-      :current-version="currentVersion"
-      :download-file-name="downloadFileName"
-      :download-url="downloadUrl"
-      :native-updater="nativeUpdater"
-      @close="handleUpdateDialogClose"
-      @download="handleDialogDownload"
-      @later="handleLater"
-      @week-later="handleWeekLater"
-    />
   </div>
 
   <div v-if="showImportDialog" class="modal" @click="closeImportDialog">
@@ -621,10 +545,6 @@ body {
   height: 100%;
   overflow: auto;
   overflow-anchor: none;
-}
-
-.content-view.is-fixed {
-  overflow: hidden;
 }
 
 .content-view > * {

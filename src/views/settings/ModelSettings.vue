@@ -76,7 +76,6 @@
                 <span v-if="isPlatformSelectedForCategory(platform, 'text')" class="platform-tag">文本</span>
                 <span v-if="isPlatformSelectedForCategory(platform, 'vision')" class="platform-tag">视觉</span>
                 <span v-if="isPlatformSelectedForCategory(platform, 'summary')" class="platform-tag">总结</span>
-                <span v-if="isPlatformSelectedForCategory(platform, 'agent')" class="platform-tag">agent</span>
               </div>
               <!-- 启用开关已移至详情面板 -->
             </div>
@@ -278,9 +277,8 @@
             </div>
           </div>
           
-          <div v-if="selectedCategory === 'text' || selectedCategory === 'summary' || selectedCategory === 'vision' || selectedCategory === 'agent'" class="model-list-hint">
+          <div class="model-list-hint">
             <template v-if="selectedCategory === 'text'">可多选，最多 5 个（已选 {{ currentMultiModels.length }}/5）</template>
-            <template v-else-if="selectedCategory === 'agent'">单选，显示全部模型，再点一次可取消选择</template>
             <template v-else>单选，再点一次可取消选择</template>
           </div>
           <div class="model-list">
@@ -589,18 +587,15 @@ const {
   toggleSelectedTextModel,
   toggleSelectedSummaryModel,
   toggleSelectedVisionModel,
-  toggleSelectedAgentModel,
   isTextModelSelected,
   isSummaryModelSelected,
   isVisionModelSelected,
-  isAgentModelSelected,
   selectedModel: globalSelectedModel,
   selectedTextModel: globalSelectedTextModel,
   selectedTextModels: globalSelectedTextModels,
   selectedSummaryModel: globalSelectedSummaryModel,
   selectedSummaryModels: globalSelectedSummaryModels,
   selectedVisionModel: globalSelectedVisionModel,
-  selectedAgentModel: globalSelectedAgentModel,
 } = useModelConfig()
 
 // 对话框状态
@@ -630,18 +625,15 @@ const getPlatformSelectedCount = (platform: AIPlatform): number => {
   if (selectedCategory.value === 'vision') {
     return globalSelectedVisionModel.value?.platformId === platform.id ? 1 : 0
   }
-  if (selectedCategory.value === 'agent') {
-    return globalSelectedAgentModel.value?.platformId === platform.id ? 1 : 0
-  }
   const ids = currentMultiModels.value.map(m => m.id)
   return platform.models.filter(m => ids.includes(m.id)).length
 }
 
 // 模型分类筛选状态
-const selectedCategory = ref<'summary' | 'text' | 'vision' | 'agent'>('text')
+const selectedCategory = ref<'summary' | 'text' | 'vision'>('text')
 
 // 检查平台是否有模型被选中（针对特定分类）
-const isPlatformSelectedForCategory = (platform: AIPlatform, category: 'summary' | 'text' | 'vision' | 'agent') => {
+const isPlatformSelectedForCategory = (platform: AIPlatform, category: 'summary' | 'text' | 'vision') => {
   if (category === 'text') {
     return globalSelectedTextModels.value.some(m => m.platformId === platform.id)
   }
@@ -651,16 +643,12 @@ const isPlatformSelectedForCategory = (platform: AIPlatform, category: 'summary'
   if (category === 'vision') {
     return globalSelectedVisionModel.value?.platformId === platform.id
   }
-  if (category === 'agent') {
-    return globalSelectedAgentModel.value?.platformId === platform.id
-  }
   return false
 }
 
 const isCurrentCategoryModelSelected = (model: AIModel) => {
   if (selectedCategory.value === 'vision') return isVisionModelSelected(model.id)
   if (selectedCategory.value === 'summary') return isSummaryModelSelected(model.id)
-  if (selectedCategory.value === 'agent') return isAgentModelSelected(model.id)
   return isTextModelSelected(model.id)
 }
 
@@ -684,8 +672,6 @@ const currentModel = computed(() => {
     return globalSelectedTextModel.value
   } else if (selectedCategory.value === 'summary') {
     return globalSelectedSummaryModel.value
-  } else if (selectedCategory.value === 'agent') {
-    return globalSelectedAgentModel.value
   } else {
     return currentVisionModel.value
   }
@@ -969,7 +955,7 @@ const selectPlatform = (platform: AIPlatform) => {
 const revealModelInList = async (
   platformId: string,
   modelId: string,
-  category: 'summary' | 'text' | 'vision' | 'agent'
+  category: 'summary' | 'text' | 'vision'
 ) => {
   const latestPlatform = modelConfig.platforms.find(platform => platform.id === platformId)
   if (latestPlatform) {
@@ -999,8 +985,6 @@ const selectModel = (model: AIModel) => {
   } else if (selectedCategory.value === 'vision') {
     toggleSelectedVisionModel(model.id)
     // currentVisionModel 由 watch(globalSelectedVisionModel) 同步
-  } else if (selectedCategory.value === 'agent') {
-    toggleSelectedAgentModel(model.id)
   }
 }
 
@@ -1389,7 +1373,7 @@ const saveModel = async (modelData: Partial<AIModel>) => {
   try {
     const platformId = selectedPlatform.value.id
     let newModelId: string | null = null
-    let revealCategory: 'summary' | 'text' | 'vision' | 'agent' | null = null
+    let revealCategory: 'summary' | 'text' | 'vision' | null = null
 
     if (editingModel.value) {
       // 远程模型：名称 / id / 协议 / 思考由管理员锁定，禁止本地覆写
